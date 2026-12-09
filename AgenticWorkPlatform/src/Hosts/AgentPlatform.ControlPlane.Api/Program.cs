@@ -289,6 +289,18 @@ api.MapPost("/work-items/{id}/cancel", async (string id, [FromBody] CancelReques
         : Results.StatusCode(StatusCodes.Status403Forbidden);
 });
 
+api.MapPost("/work-items/{id}/resubmit", async (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+{
+    if (Auth.Resolve(http) is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    return Auth.HasRole(http, "WorkRequester")
+        ? await Act(id, http, svc, (uid, version, actor) => svc.TransitionAsync(uid, WorkItemTrigger.Resubmit, version, actor, null, ct))
+        : Results.StatusCode(StatusCodes.Status403Forbidden);
+});
+
 PlatformEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 await app.RunAsync();

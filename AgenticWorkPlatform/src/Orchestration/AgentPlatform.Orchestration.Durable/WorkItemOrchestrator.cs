@@ -140,7 +140,7 @@ public sealed class WorkItemOrchestrator
             return result;
         }
 
-        new DurableContext(instanceId, _journal).RaiseEvent("approval", approve ? "approved" : "rejected");
+        new DurableContext(instanceId, _journal).RaiseEvent(ApprovalEventName(approval), approve ? "approved" : "rejected");
         return result;
     }
 
@@ -213,34 +213,61 @@ public sealed class WorkItemOrchestrator
     private async Task<AgentRunResult> HandleProposedActionAsync(
         DurableContext ctx, OrchestrationInput input, WorkPackage pkg, AgentRunResult proposal, CancellationToken cancellationToken)
     {
-        var action = proposal.ProposedActions[0];
-        var key = ctx.InstanceId;
-        var approval = _approvals.Find(key);
-        if (approval is null)
+        string? lastOutput = null;
+        foreach (var (action, index) in proposal.ProposedActions.Select((a, i) => (Action: a, Index: i)))
         {
-            approval = new ApprovalRequest(Ulid.New(_clock.UtcNow), ApprovalType.ConsequentialAction, input.Item.RequesterId, action.ActionType,
-                action.Resource, action.NormalizedArguments, input.ApproverIds, _clock.UtcNow.AddDays(7), action.Rationale);
-            _approvals.Save(key, approval);
+            // Approval wait and tool call live inside the journaled step so replay never re-suspends a
+            // completed action and never waits on a stale approval: each action gets its own pending
+            // approval and its own journal event, keyed by approval id.
+            var outcome = await ctx.StepAsync($"tool:{pkg.Id}:{index}", async () =>
+            {
+                var approval = _approvals.Find(ctx.InstanceId);
+                if (approval is null || approval.Status == ApprovalStatus.Consumed)
+                {
+                    // A consumed approval belongs to a previous action of this proposal; each action
+                    // gets its own pending approval. An approved/rejected one carries this action's
+                    // decision and its journal event, so it is reused as-is on replay.
+                    approval = new ApprovalRequest(Ulid.New(_clock.UtcNow), ApprovalType.ConsequentialAction, input.Item.RequesterId,
+                        action.ActionType, action.Resource, action.NormalizedArguments, input.ApproverIds, _clock.UtcNow.AddDays(7), action.Rationale);
+                    _approvals.Save(ctx.InstanceId, approval);
+                }
+
+                if (ctx.WaitForEvent(ApprovalEventName(approval)) != "approved")
+                {
+                    return new ToolStepResult(ToolOutcome.Denied, ApprovalRejectedReason, null);
+                }
+
+                var call = new ToolCall(action.ActionType, action.Resource, Classification.Internal, action.NormalizedArguments,
+                    pkg.AgentProfile, input.Grant, approval, approval.Token);
+                var r = await _gateway.InvokeAsync(call, cancellationToken).ConfigureAwait(false);
+                return new ToolStepResult(r.Outcome, r.Reason, r.Output);
+            }).ConfigureAwait(false);
+
+            if (outcome.Reason == ApprovalRejectedReason)
+            {
+                return proposal with { Status = AgentRunStatus.Failed, Failure = FailureClass.ApprovalRejected };
+            }
+
+            if (outcome.Outcome != ToolOutcome.Completed)
+            {
+                return proposal with
+                {
+                    Status = AgentRunStatus.Failed,
+                    Failure = outcome.Outcome == ToolOutcome.NeedsReconciliation
+                        ? FailureClass.NonIdempotentUncertainOutcome
+                        : FailureClass.PolicyDenied
+                };
+            }
+
+            lastOutput = outcome.Output;
         }
 
-        var decision = ctx.WaitForEvent("approval");
-        if (decision != "approved")
-        {
-            return proposal with { Status = AgentRunStatus.Failed, Failure = FailureClass.ApprovalRejected };
-        }
-
-        var call = new ToolCall(action.ActionType, action.Resource, Classification.Internal, action.NormalizedArguments, pkg.AgentProfile,
-            input.Grant, approval, approval.Token);
-        var outcome = await ctx.StepAsync($"tool:{pkg.Id}", async () =>
-        {
-            var r = await _gateway.InvokeAsync(call, cancellationToken).ConfigureAwait(false);
-            return new ToolStepResult(r.Outcome, r.Reason, r.Output);
-        }).ConfigureAwait(false);
-
-        return outcome.Outcome == ToolOutcome.Completed
-            ? proposal with { Status = AgentRunStatus.Succeeded, StructuredOutput = outcome.Output ?? "{}" }
-            : proposal with { Status = AgentRunStatus.Failed, Failure = outcome.Outcome == ToolOutcome.NeedsReconciliation ? FailureClass.NonIdempotentUncertainOutcome : FailureClass.PolicyDenied };
+        return proposal with { Status = AgentRunStatus.Succeeded, StructuredOutput = lastOutput ?? "{}" };
     }
+
+    private const string ApprovalRejectedReason = "ApprovalRejected";
+
+    private static string ApprovalEventName(ApprovalRequest approval) => $"approval:{approval.Id}";
 
     private sealed record ToolStepResult(ToolOutcome Outcome, string Reason, string? Output);
 }

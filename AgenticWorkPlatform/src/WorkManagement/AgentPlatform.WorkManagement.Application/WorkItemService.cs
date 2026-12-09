@@ -163,6 +163,17 @@ public sealed class WorkItemService
         }
 
         var trigger = item.State == WorkItemState.Ready ? WorkItemTrigger.Cancel : WorkItemTrigger.RequestCancellation;
-        return await TransitionAsync(id, trigger, expectedRowVersion, actor, reason, cancellationToken).ConfigureAwait(false);
+        var result = await TransitionAsync(id, trigger, expectedRowVersion, actor, reason, cancellationToken).ConfigureAwait(false);
+        if (result.IsSuccess && trigger == WorkItemTrigger.RequestCancellation &&
+            result.Value!.State == WorkItemState.Cancelling && item.State != WorkItemState.Running)
+        {
+            // Outside Running no orchestration run is in flight, so there is no compensation work to
+            // wait for: complete it immediately instead of stranding the item in Cancelling. A
+            // mid-run cancellation is closed out by the orchestration endpoint when the run returns.
+            result = await TransitionAsync(id, WorkItemTrigger.CompensationComplete, result.Value.RowVersion, actor, reason, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return result;
     }
 }

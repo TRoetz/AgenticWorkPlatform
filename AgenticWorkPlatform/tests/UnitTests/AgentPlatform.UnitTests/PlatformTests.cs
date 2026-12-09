@@ -284,7 +284,7 @@ public class OrchestrationTests
 {
     private static readonly TestClock Clock = new();
 
-    private static (WorkItemOrchestrator Orch, FakeAgentRuntime Runtime, InMemoryDurableJournal Journal, InMemoryApprovalStore Approvals, InMemoryArtifactStore Store)
+    private static (WorkItemOrchestrator Orch, FakeAgentRuntime Runtime, InMemoryDurableJournal Journal, InMemoryApprovalStore Approvals, InMemoryArtifactStore Store, StubAdapter Adapter)
         Make(Func<AgentRunRequest, AgentRunResult>? behaviour = null, InMemoryDurableJournal? journal = null, InMemoryApprovalStore? approvals = null, InMemoryArtifactStore? store = null)
     {
         var registry = new ToolRegistry();
@@ -295,14 +295,20 @@ public class OrchestrationTests
         store ??= new InMemoryArtifactStore();
         var adapter = new StubAdapter();
         var gw = new ToolGateway.ToolGateway(registry, new DefaultPolicyDecisionPoint(), adapter, new SideEffectLedger(), Clock);
-        return (new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gw, store, Clock, journal, approvals), runtime, journal, approvals, store);
+        return (new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gw, store, Clock, journal, approvals), runtime, journal, approvals, store, adapter);
     }
 
     private sealed class StubAdapter : IToolAdapter
     {
-        public Task<string> InvokeAsync(string toolName, string normalizedArguments, string idempotencyKey, CancellationToken cancellationToken) =>
-            Task.FromResult("{\"pr\":1}");
+        public int Calls { get; private set; }
+
+        public Task<string> InvokeAsync(string toolName, string normalizedArguments, string idempotencyKey, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult("{\"pr\":1}");
+        }
     }
+
 
     private static OrchestrationInput Input(params WorkPackage[] packages)
     {
@@ -314,7 +320,7 @@ public class OrchestrationTests
     [Fact]
     public async Task Simple_plan_completes_with_manifest()
     {
-        var (orch, runtime, _, _, _) = Make();
+        var (orch, runtime, _, _, _, _) = Make();
         var run = await orch.RunAsync(Input(new WorkPackage("a", "obj", "Research")), CancellationToken.None);
         run.Outcome.Should().Be(RunOutcome.Completed, run.Detail);
         run.Manifest!.Items.Should().ContainSingle();
@@ -324,7 +330,7 @@ public class OrchestrationTests
     [Fact]
     public async Task Multi_package_plan_namespaces_package_local_claim_and_evidence_ids()
     {
-        var (orch, _, _, _, _) = Make();
+        var (orch, _, _, _, _, _) = Make();
         var run = await orch.RunAsync(Input(new WorkPackage("a", "obj1", "Research"), new WorkPackage("b", "obj2", "Review")), CancellationToken.None);
         run.Outcome.Should().Be(RunOutcome.Completed, run.Detail);
         run.Manifest!.Claims.Select(c => c.ClaimId).Should().BeEquivalentTo(["a:CLM-01", "b:CLM-01"]);
@@ -340,14 +346,14 @@ public class OrchestrationTests
             ProposedActions = [new ProposedAction("create_pr", ToolClass.CreateReversible, "repo/x", "{}", "open PR")],
         };
 
-        var (orch1, runtime1, journal, approvals, store) = Make(Behaviour);
+        var (orch1, runtime1, journal, approvals, store, _) = Make(Behaviour);
         var input = Input(new WorkPackage("a", "obj", "Dev"));
         var first = await orch1.RunAsync(input, CancellationToken.None);
         first.Outcome.Should().Be(RunOutcome.Suspended);
         runtime1.Calls.Should().Be(1);
 
         // "Restart": new orchestrator and runtime instances over the same durable journal and stores.
-        var (orch2, runtime2, _, _, _) = Make(Behaviour, journal, approvals, store);
+        var (orch2, runtime2, _, _, _, _) = Make(Behaviour, journal, approvals, store);
         orch2.Resolve(input.Item.Id.ToString(), "bob", approve: true, comment: null);
         var resumed = await orch2.RunAsync(Input2(input), CancellationToken.None);
         resumed.Outcome.Should().Be(RunOutcome.Completed, resumed.Detail);
@@ -366,7 +372,7 @@ public class OrchestrationTests
             ProposedActions = [new ProposedAction("create_pr", ToolClass.CreateReversible, "repo/x", "{}", "open PR")],
         };
 
-        var (orch, _, _, _, _) = Make(Behaviour);
+        var (orch, _, _, _, _, _) = Make(Behaviour);
         var input = Input(new WorkPackage("a", "obj", "Dev"));
         (await orch.RunAsync(input, CancellationToken.None)).Outcome.Should().Be(RunOutcome.Suspended);
         var id = input.Item.Id.ToString();
@@ -381,10 +387,72 @@ public class OrchestrationTests
     [Fact]
     public async Task Budget_exhaustion_and_schema_violations_fail_deterministically()
     {
-        var (orch, _, _, _, _) = Make(r => FakeAgentRuntime.DefaultResult(r) with { StructuredOutput = null });
+        var (orch, _, _, _, _, _) = Make(r => FakeAgentRuntime.DefaultResult(r) with { StructuredOutput = null });
         var run = await orch.RunAsync(Input(new WorkPackage("a", "obj", "x")), CancellationToken.None);
         run.Outcome.Should().Be(RunOutcome.Failed);
         run.Detail.Should().Contain("SchemaViolation");
+    }
+
+    [Fact]
+    public async Task Every_proposed_action_gets_its_own_approval_and_executes()
+    {
+        AgentRunResult Behaviour(AgentRunRequest r) => FakeAgentRuntime.DefaultResult(r) with
+        {
+            Status = AgentRunStatus.ProposedAction,
+            ProposedActions =
+            [
+                new ProposedAction("create_pr", ToolClass.CreateReversible, "repo/x", "{}", "first"),
+                new ProposedAction("create_pr", ToolClass.CreateReversible, "repo/y", "{}", "second"),
+            ],
+        };
+
+        var (orch, _, _, _, _, adapter) = Make(Behaviour);
+        var input = Input(new WorkPackage("a", "obj", "Dev"));
+        var id = input.Item.Id.ToString();
+        (await orch.RunAsync(input, CancellationToken.None)).Outcome.Should().Be(RunOutcome.Suspended);
+        orch.Resolve(id, "bob", approve: true, comment: null);
+        var second = await orch.RunAsync(Input2(input), CancellationToken.None);
+        second.Outcome.Should().Be(RunOutcome.Suspended, second.Detail);
+        orch.Resolve(id, "bob", approve: true, comment: null);
+        var done = await orch.RunAsync(Input2(input), CancellationToken.None);
+        done.Outcome.Should().Be(RunOutcome.Completed, done.Detail);
+        adapter.Calls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Completed_actions_do_not_suspend_or_re_execute_on_replay()
+    {
+        AgentRunResult Behaviour(AgentRunRequest r) => FakeAgentRuntime.DefaultResult(r) with
+        {
+            Status = AgentRunStatus.ProposedAction,
+            ProposedActions = [new ProposedAction("create_pr", ToolClass.CreateReversible,
+                r.WorkPackageId == "a" ? "repo/x" : "repo/z", "{}", "open PR")],
+        };
+
+        var (orch, _, journal, approvals, store, adapter) = Make(Behaviour);
+        var input = Input(new WorkPackage("a", "obj", "Dev"));
+        var id = input.Item.Id.ToString();
+        (await orch.RunAsync(input, CancellationToken.None)).Outcome.Should().Be(RunOutcome.Suspended);
+        orch.Resolve(id, "bob", approve: true, comment: null);
+        (await orch.RunAsync(Input2(input), CancellationToken.None)).Outcome.Should().Be(RunOutcome.Completed);
+        adapter.Calls.Should().Be(1);
+
+        // Replay over the same durable state with an extra package: the completed package must not
+        // re-execute, and the new proposal must suspend for its own approval instead of riding the stale one.
+        OrchestrationInput Extended() => input with
+        {
+            Plan = new WorkPlan([new WorkPackage("a", "obj", "Dev"), new WorkPackage("b", "obj2", "Dev")], 2),
+            RequiredDeliverables = ["a.json", "b.json"],
+        };
+
+        var (orch2, _, _, _, _, adapter2) = Make(Behaviour, journal, approvals, store);
+        var suspended = await orch2.RunAsync(Extended(), CancellationToken.None);
+        suspended.Outcome.Should().Be(RunOutcome.Suspended, suspended.Detail);
+        adapter2.Calls.Should().Be(0);
+        orch2.Resolve(id, "bob", approve: true, comment: null);
+        var resumed = await orch2.RunAsync(Extended(), CancellationToken.None);
+        resumed.Outcome.Should().Be(RunOutcome.Completed, resumed.Detail);
+        adapter2.Calls.Should().Be(1);
     }
 }
 

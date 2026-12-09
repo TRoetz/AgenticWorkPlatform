@@ -9,6 +9,9 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using AgentPlatform.AgentRuntime.Abstractions;
+using AgentPlatform.ToolGateway;
+using Microsoft.AspNetCore.TestHost;
 
 namespace AgentPlatform.IntegrationTests;
 
@@ -19,9 +22,39 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             .UseSetting("Orchestration:EnableFakeRuntime", "true");
 }
 
+/// <summary>Factory whose runtime proposes a gated action and whose gateway accepts the tool call.</summary>
+internal sealed class ScriptedApiFactory : WebApplicationFactory<Program>
+{
+    protected override void ConfigureWebHost(IWebHostBuilder builder) =>
+        builder.UseSetting("Auth:DevHeaders", "true")
+            .UseSetting("Orchestration:EnableFakeRuntime", "true")
+            .UseSetting("Orchestration:GrantedToolScopes:0:ToolName", "create_pr")
+            .UseSetting("Orchestration:GrantedToolScopes:0:ResourcePrefix", "")
+            .ConfigureTestServices(services =>
+            {
+                services.AddSingleton<IPlatformAgentRuntime>(new FakeAgentRuntime(r => FakeAgentRuntime.DefaultResult(r) with
+                {
+                    Status = AgentRunStatus.ProposedAction,
+                    ProposedActions = [new ProposedAction("create_pr", ToolClass.CreateReversible, "repo/x", "{}", "open PR")],
+                }));
+                var registry = new ToolRegistry();
+                registry.Register(new ToolRegistration("create_pr", ToolClass.CreateReversible, "gh", ToolReviewState.Approved, true));
+                services.AddSingleton(registry);
+                services.AddSingleton<IToolAdapter, AcceptingToolAdapter>();
+            });
+}
+
+internal sealed class AcceptingToolAdapter : IToolAdapter
+{
+    public Task<string> InvokeAsync(string toolName, string normalizedArguments, string idempotencyKey, CancellationToken cancellationToken) =>
+        Task.FromResult("{\"pr\":1}");
+}
+
 public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
 {
     private static readonly string[] MissingDependency = ["missing"];
+    private static readonly string[] UnproducibleDeliverables = ["never-produced.json"];
+
     private readonly ApiFactory _factory;
 
     public WorkItemApiTests(ApiFactory factory) => _factory = factory;
@@ -346,5 +379,146 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         resumed.StatusCode.Should().Be(HttpStatusCode.OK);
         var result = await resumed.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         result.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
+    }
+
+    [Fact]
+    public async Task Gated_action_suspends_resolves_and_resumes_through_the_api()
+    {
+        await using var factory = new ScriptedApiFactory();
+        var alice = factory.CreateClient();
+        alice.DefaultRequestHeaders.Add("X-Actor-Id", "alice");
+        var bob = factory.CreateClient();
+        bob.DefaultRequestHeaders.Add("X-Actor-Id", "bob");
+
+        var created = await (await alice.PostAsJsonAsync("/api/v1/work-items", Body()))
+            .Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var id = created.GetProperty("id").GetString()!;
+        var submit = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/submit");
+        submit.Headers.Add("If-Match", "\"0\"");
+        (await alice.SendAsync(submit)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var run = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestrate")
+        {
+            Content = JsonContent.Create(new
+            {
+                packages = new[] { new { id = "research", objective = "Assess", agentProfile = "research-agent" } },
+            }),
+        };
+        run.Headers.Add("If-Match", "\"1\"");
+        var response = await bob.SendAsync(run);
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var first = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        first.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingActionApproval");
+
+        var pending = await bob.GetAsync($"/api/v1/work-items/{id}/orchestration/approval");
+        pending.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var resolve = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestration/approval/resolve")
+        {
+            Content = JsonContent.Create(new { decision = "Approved", approvalVersion = 0 }),
+        };
+        resolve.Headers.Add("If-Match", response.Headers.ETag!.Tag);
+        var resolved = await bob.SendAsync(resolve);
+        resolved.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var resume = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestrate")
+        {
+            Content = JsonContent.Create(new
+            {
+                packages = new[] { new { id = "research", objective = "Assess", agentProfile = "research-agent" } },
+            }),
+        };
+        resume.Headers.Add("If-Match", resolved.Headers.ETag!.Tag);
+        var resumed = await bob.SendAsync(resume);
+        resumed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var done = await resumed.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        done.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
+        done.GetProperty("run").GetProperty("outcome").GetString().Should().Be("completed");
+    }
+
+    [Fact]
+    public async Task Orchestration_rejects_required_deliverables_the_plan_cannot_produce()
+    {
+        var client = Client("alice");
+        var created = await (await client.PostAsJsonAsync("/api/v1/work-items", Body()))
+            .Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var id = created.GetProperty("id").GetString();
+        var submit = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/submit");
+        submit.Headers.Add("If-Match", "\"0\"");
+        await client.SendAsync(submit);
+
+        var run = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestrate")
+        {
+            Content = JsonContent.Create(new
+            {
+                packages = new[] { new { id = "research", objective = "Assess", agentProfile = "research-agent" } },
+                requiredDeliverables = UnproducibleDeliverables,
+            }),
+        };
+        run.Headers.Add("If-Match", "\"1\"");
+        (await Client("bob").SendAsync(run)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Resubmit_endpoint_moves_needs_revision_items_back_to_assessing()
+    {
+        var client = Client();
+        var created = await (await client.PostAsJsonAsync("/api/v1/work-items", Body()))
+            .Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var id = created.GetProperty("id").GetString()!;
+        Ulid.TryParse(id, out var itemId).Should().BeTrue();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<WorkItemService>();
+            var submit = await service.TransitionAsync(itemId, WorkItemTrigger.Submit, 0, new Actor("alice", ActorKind.Human), null, CancellationToken.None);
+            var intake = await service.TransitionAsync(itemId, WorkItemTrigger.AcceptIntake, submit.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var passed = await service.TransitionAsync(itemId, WorkItemTrigger.PlanPasses, intake.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var started = await service.TransitionAsync(itemId, WorkItemTrigger.StartOrchestration, passed.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var produced = await service.TransitionAsync(itemId, WorkItemTrigger.OutputProduced, started.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var revision = await service.TransitionAsync(itemId, WorkItemTrigger.ValidationFailedRetry, produced.Value!.RowVersion, new Actor("platform", ActorKind.System), "acceptance failed", CancellationToken.None);
+            revision.IsSuccess.Should().BeTrue();
+        }
+
+        var currentResponse = await client.GetAsync($"/api/v1/work-items/{id}");
+        var current = await currentResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        current.GetProperty("state").GetString().Should().Be("NeedsRevision");
+
+        var resubmit = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/resubmit");
+        resubmit.Headers.Add("If-Match", currentResponse.Headers.ETag!.Tag);
+        (await client.SendAsync(resubmit)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var after = await (await client.GetAsync($"/api/v1/work-items/{id}")).Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        after.GetProperty("state").GetString().Should().Be("Assessing");
+    }
+
+    [Fact]
+    public async Task Cancel_from_suspended_completes_compensation_immediately()
+    {
+        var client = Client();
+        var created = await (await client.PostAsJsonAsync("/api/v1/work-items", Body()))
+            .Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var id = created.GetProperty("id").GetString()!;
+        Ulid.TryParse(id, out var itemId).Should().BeTrue();
+        long rowVersion;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<WorkItemService>();
+            var submit = await service.TransitionAsync(itemId, WorkItemTrigger.Submit, 0, new Actor("alice", ActorKind.Human), null, CancellationToken.None);
+            var intake = await service.TransitionAsync(itemId, WorkItemTrigger.AcceptIntake, submit.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var passed = await service.TransitionAsync(itemId, WorkItemTrigger.PlanPasses, intake.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var started = await service.TransitionAsync(itemId, WorkItemTrigger.StartOrchestration, passed.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            var suspended = await service.TransitionAsync(itemId, WorkItemTrigger.Suspend, started.Value!.RowVersion, new Actor("platform", ActorKind.System), null, CancellationToken.None);
+            suspended.IsSuccess.Should().BeTrue();
+            rowVersion = suspended.Value!.RowVersion;
+        }
+
+        var cancel = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/cancel");
+        cancel.Headers.Add("If-Match", $"\"{rowVersion}\"");
+        (await client.SendAsync(cancel)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var after = await (await client.GetAsync($"/api/v1/work-items/{id}")).Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        after.GetProperty("state").GetString().Should().Be("Cancelled");
     }
 }

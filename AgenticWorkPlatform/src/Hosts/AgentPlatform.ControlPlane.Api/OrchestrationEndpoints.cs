@@ -162,7 +162,8 @@ public static class OrchestrationEndpoints
             item = started.Value!;
         }
 
-        var grant = new CapabilityGrant(item.Id, [], ToClassification(item.Classification), clock.UtcNow.AddHours(1));
+        var grantedScopes = configuration.GetSection("Orchestration:GrantedToolScopes").Get<ToolScope[]>() ?? [];
+        var grant = new CapabilityGrant(item.Id, grantedScopes, ToClassification(item.Classification), clock.UtcNow.AddHours(1));
         var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
         var input = new OrchestrationInput(item, plan!, grant,
             new BudgetEnvelope(body.MaxTokens, body.MaxCost, body.MaxToolCalls, maxRetries: 0),
@@ -171,9 +172,29 @@ public static class OrchestrationEndpoints
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
         runStore.Save(itemId.ToString(), summary);
 
+        // A cancellation landing mid-run leaves the item in Cancelling; the run has finished, so
+        // compensation is complete and the item closes out instead of stranding.
+        var current = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+        if (current is not null && current.State == WorkItemState.Cancelling)
+        {
+            var compensated = await service.TransitionAsync(itemId, WorkItemTrigger.CompensationComplete, current.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), "Orchestration run finished after cancellation was requested.", cancellationToken)
+                .ConfigureAwait(false);
+            if (!compensated.IsSuccess)
+            {
+                return Problems.From(compensated.Error!);
+            }
+
+            item = compensated.Value!;
+            http.Response.Headers.ETag = $"\"{item.RowVersion}\"";
+            return Results.Ok(RunResponse(item, summary));
+        }
+
         if (summary.Outcome == RunOutcome.Suspended)
         {
-            var trigger = summary.WaitingFor == "approval" ? WorkItemTrigger.ProposeGatedAction : WorkItemTrigger.Suspend;
+            var trigger = summary.WaitingFor?.StartsWith("approval", StringComparison.Ordinal) == true
+                ? WorkItemTrigger.ProposeGatedAction
+                : WorkItemTrigger.Suspend;
             var suspended = await service.TransitionAsync(itemId, trigger, item.RowVersion,
                 new Actor("platform-orchestrator", ActorKind.System), summary.WaitingFor, cancellationToken).ConfigureAwait(false);
             if (!suspended.IsSuccess)
@@ -445,6 +466,16 @@ public static class OrchestrationEndpoints
             deliverables.Distinct(StringComparer.Ordinal).Count() != deliverables.Count)
         {
             validation = Results.ValidationProblem(new Dictionary<string, string[]> { ["requiredDeliverables"] = ["Provide unique, non-empty required deliverable names."] });
+            return false;
+        }
+
+        var producible = request.Packages.Select(p => $"{p.Id}.json").ToHashSet(StringComparer.Ordinal);
+        if (deliverables.Any(d => !producible.Contains(d)))
+        {
+            validation = Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["requiredDeliverables"] = ["Only package artifacts named {packageId}.json can be required; the plan cannot produce other names."],
+            });
             return false;
         }
 
