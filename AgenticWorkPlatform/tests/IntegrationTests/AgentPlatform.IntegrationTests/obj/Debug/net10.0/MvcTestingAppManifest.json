@@ -1,9 +1,0 @@
-{
-  "AgentPlatform.ControlPlane.Api, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\Hosts\\AgentPlatform.ControlPlane.Api",
-  "AgentPlatform.Evidence.Domain, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\Evidence\\AgentPlatform.Evidence.Domain",
-  "AgentPlatform.Governance.Domain, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\Governance\\AgentPlatform.Governance.Domain",
-  "AgentPlatform.SharedKernel, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\BuildingBlocks\\AgentPlatform.SharedKernel",
-  "AgentPlatform.WorkManagement.Application, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\WorkManagement\\AgentPlatform.WorkManagement.Application",
-  "AgentPlatform.WorkManagement.Domain, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\WorkManagement\\AgentPlatform.WorkManagement.Domain",
-  "AgentPlatform.WorkManagement.Infrastructure, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\WorkManagement\\AgentPlatform.WorkManagement.Infrastructure"
-}
