@@ -322,6 +322,16 @@ public class OrchestrationTests
     }
 
     [Fact]
+    public async Task Multi_package_plan_namespaces_package_local_claim_and_evidence_ids()
+    {
+        var (orch, _, _, _, _) = Make();
+        var run = await orch.RunAsync(Input(new WorkPackage("a", "obj1", "Research"), new WorkPackage("b", "obj2", "Review")), CancellationToken.None);
+        run.Outcome.Should().Be(RunOutcome.Completed, run.Detail);
+        run.Manifest!.Claims.Select(c => c.ClaimId).Should().BeEquivalentTo(["a:CLM-01", "b:CLM-01"]);
+        run.Manifest.Evidence.Select(e => e.EvidenceId).Should().BeEquivalentTo(["a:EVD-01", "b:EVD-01"]);
+    }
+
+    [Fact]
     public async Task Approval_wait_survives_restart_without_repeating_agent_step()
     {
         AgentRunResult Behaviour(AgentRunRequest r) => FakeAgentRuntime.DefaultResult(r) with
@@ -375,5 +385,17 @@ public class OrchestrationTests
         var run = await orch.RunAsync(Input(new WorkPackage("a", "obj", "x")), CancellationToken.None);
         run.Outcome.Should().Be(RunOutcome.Failed);
         run.Detail.Should().Contain("SchemaViolation");
+    }
+}
+
+public class ClaimValidatorTests
+{
+    [Fact]
+    public void Duplicate_evidence_ids_are_reported_not_thrown()
+    {
+        var ev = new EvidenceRecord("E1", EvidenceType.Observation, "src", ContentHash.Sha256("x"), null, DateTimeOffset.UnixEpoch);
+        var claim = new Claim("C1", "t", ["E1"], Confidence.Medium, Verification.Verified);
+        var problems = ClaimValidator.Validate([claim], [ev, ev with { SourceRef = "src2" }]);
+        problems.Should().Contain(p => p.Contains("Duplicate evidence id E1"));
     }
 }

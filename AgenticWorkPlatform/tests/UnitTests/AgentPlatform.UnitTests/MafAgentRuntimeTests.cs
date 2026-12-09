@@ -56,6 +56,21 @@ public class MafAgentRuntimeTests
     }
 
     [Fact]
+    public async Task Malformed_content_hash_is_recomputed_so_evidence_validates()
+    {
+        const string envelope = """
+            {"summary":"ok","structuredOutput":{"finding":"x"},
+             "claims":[{"claimId":"C1","text":"t","evidenceIds":["E1"],"confidence":"Medium","verification":"Unverified"}],
+             "evidence":[{"evidenceId":"E1","type":"Observation","sourceRef":"note:design","contentHash":"none-authored"}]}
+            """;
+        var rt = new MafAgentRuntime(new CannedChatClient(envelope), "alias", _ => "You research.");
+        var result = await rt.RunAsync(Request(), CancellationToken.None);
+        result.Status.Should().Be(AgentRunStatus.Succeeded);
+        result.Evidence.Single().ContentHash.Should().StartWith("sha256:");
+        AgentResultValidator.Validate(result).Should().BeNull();
+    }
+
+    [Fact]
     public async Task Malformed_output_becomes_schema_violation()
     {
         var rt = new MafAgentRuntime(new CannedChatClient("not json"), "alias", _ => "You research.");

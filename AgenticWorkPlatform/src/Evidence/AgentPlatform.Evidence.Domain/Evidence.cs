@@ -29,8 +29,15 @@ public static class ClaimValidator
     {
         ArgumentNullException.ThrowIfNull(claims);
         ArgumentNullException.ThrowIfNull(evidence);
-        var ids = evidence.ToDictionary(e => e.EvidenceId, StringComparer.Ordinal);
         var problems = new List<string>();
+        var ids = new Dictionary<string, EvidenceRecord>(StringComparer.Ordinal);
+        foreach (var e in evidence)
+        {
+            if (!ids.TryAdd(e.EvidenceId, e))
+            {
+                problems.Add($"Duplicate evidence id {e.EvidenceId}.");
+            }
+        }
         foreach (var c in claims)
         {
             if (c.EvidenceIds.Count == 0)

@@ -9,6 +9,7 @@ The demo reads [`AgentTeamDemo/appsettings.json`](AgentTeamDemo/appsettings.json
 - `runtimeMode: "Scripted"` runs the deterministic offline team.
 - `ai.provider: "OpenAI"` selects the OpenAI API when MAF mode is enabled.
 - `ai.model` selects the model.
+- `ai.timeoutSeconds` (optional, default 600) sets the per-request timeout for the model endpoint; loaded local inference servers can exceed the 100-second client default.
 - `ai.apiKeyEnvironmentVariable` names the environment variable holding the API key; the key itself must not go in the JSON file.
 - `ai.agentInstructions` contains the Planner, Developer, and QA system instructions.
 
@@ -58,6 +59,8 @@ The demo assembles three packages in a dependency-ordered `WorkPlan`:
 | QA | `qa` | Dependency-free behavior-check project |
 
 Each package returns a structured runtime result with a claim and evidence. The orchestrator journals the agent steps, stores package artifacts, checks required deliverables, and returns a manifest. The demo materializes the developer and QA artifacts, builds the generated projects, and runs the QA harness.
+
+If the build or the generated checks fail, the demo feeds the failure output back to the responsible agent (developer or QA) and regenerates that package's files, for up to two repair rounds, before failing the run.
 
 `DemoAgentRuntime` is deterministic scripted behavior, not an LLM. This keeps the default example repeatable and offline. Selecting `runtimeMode: "Maf"` uses the repository's `MafAgentRuntime`, configured with the provider and agent instructions from `appsettings.json`.
 

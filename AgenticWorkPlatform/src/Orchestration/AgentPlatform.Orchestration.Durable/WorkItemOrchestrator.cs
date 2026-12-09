@@ -185,8 +185,13 @@ public sealed class WorkItemOrchestrator
 
                     input.Plan.Report(pkg.Id, WorkPackageState.Succeeded);
                     outputs.Add(result);
-                    claims.AddRange(result.Claims);
-                    evidence.AddRange(result.Evidence);
+                    // Package-local claim and evidence ids are namespaced so the merged manifest stays globally unique.
+                    claims.AddRange(result.Claims.Select(c => c with
+                    {
+                        ClaimId = $"{pkg.Id}:{c.ClaimId}",
+                        EvidenceIds = [.. c.EvidenceIds.Select(e => $"{pkg.Id}:{e}")]
+                    }));
+                    evidence.AddRange(result.Evidence.Select(e => e with { EvidenceId = $"{pkg.Id}:{e.EvidenceId}" }));
                     var art = await _store.PutAsync($"{pkg.Id}.json", System.Text.Encoding.UTF8.GetBytes(result.StructuredOutput!), cancellationToken)
                         .ConfigureAwait(false);
                     items.Add(new DeliverableItem($"{pkg.Id}.json", "application/json", art));
