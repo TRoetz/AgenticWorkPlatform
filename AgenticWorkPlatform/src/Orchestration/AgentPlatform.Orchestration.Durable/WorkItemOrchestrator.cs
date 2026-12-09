@@ -1,0 +1,241 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using AgentPlatform.AgentRuntime.Abstractions;
+using AgentPlatform.Evidence.Domain;
+using AgentPlatform.Governance.Domain;
+using AgentPlatform.SharedKernel;
+using AgentPlatform.ToolGateway;
+using AgentPlatform.WorkManagement.Domain;
+
+namespace AgentPlatform.Orchestration.Durable;
+
+/// <summary>Persistent record of completed steps and external events; survives process restarts when file/DB backed.</summary>
+public interface IDurableJournal
+{
+    bool TryGet(string instanceId, string stepKey, out string? json);
+
+    void Put(string instanceId, string stepKey, string json);
+}
+
+public sealed class InMemoryDurableJournal : IDurableJournal
+{
+    private readonly ConcurrentDictionary<(string, string), string> _store = new();
+
+    public bool TryGet(string instanceId, string stepKey, out string? json)
+    {
+        var found = _store.TryGetValue((instanceId, stepKey), out var v);
+        json = v;
+        return found;
+    }
+
+    public void Put(string instanceId, string stepKey, string json) => _store[(instanceId, stepKey)] = json;
+}
+
+/// <summary>Thrown to suspend an instance (e.g. awaiting approval) without holding compute.</summary>
+public sealed class InstanceSuspendedException : Exception
+{
+    public InstanceSuspendedException(string waitingFor)
+        : base($"Suspended waiting for {waitingFor}") => WaitingFor = waitingFor;
+
+    public string WaitingFor { get; }
+}
+
+/// <summary>Replay-safe step executor: a completed step is never executed twice (spec 9.1-9.3).</summary>
+public sealed class DurableContext
+{
+    private readonly IDurableJournal _journal;
+
+    public DurableContext(string instanceId, IDurableJournal journal)
+    {
+        InstanceId = instanceId;
+        _journal = journal;
+    }
+
+    public string InstanceId { get; }
+
+    public async Task<T> StepAsync<T>(string name, Func<Task<T>> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (_journal.TryGet(InstanceId, name, out var json))
+        {
+            return JsonSerializer.Deserialize<T>(json!)!;
+        }
+
+        var result = await action().ConfigureAwait(false);
+        _journal.Put(InstanceId, name, JsonSerializer.Serialize(result));
+        return result;
+    }
+
+    public void RaiseEvent(string name, string payload) => _journal.Put(InstanceId, "event:" + name, payload);
+
+    public string WaitForEvent(string name) =>
+        _journal.TryGet(InstanceId, "event:" + name, out var p) ? p! : throw new InstanceSuspendedException(name);
+}
+
+public enum RunOutcome { Completed, Suspended, Failed }
+
+public sealed record RunSummary(RunOutcome Outcome, string? WaitingFor, string Detail, DeliverableManifest? Manifest);
+
+public sealed record OrchestrationInput(
+    WorkItem Item,
+    WorkPlan Plan,
+    CapabilityGrant Grant,
+    BudgetEnvelope Budget,
+    IReadOnlyList<string> ApproverIds,
+    IReadOnlyList<string> RequiredDeliverables);
+
+/// <summary>
+/// Standalone work-item orchestration: deterministic shell around agent runs, gated actions, and acceptance.
+/// Agent calls and external writes only occur inside journaled steps.
+/// </summary>
+public sealed class WorkItemOrchestrator
+{
+    private readonly IPlatformAgentRuntime _runtime;
+    private readonly ToolGateway.ToolGateway _gateway;
+    private readonly IArtifactStore _store;
+    private readonly IClock _clock;
+    private readonly IDurableJournal _journal;
+    private readonly IApprovalStore _approvals;
+
+    public WorkItemOrchestrator(
+        IPlatformAgentRuntime runtime, ToolGateway.ToolGateway gateway, IArtifactStore store, IClock clock, IDurableJournal journal,
+        IApprovalStore approvals)
+    {
+        _runtime = runtime;
+        _gateway = gateway;
+        _store = store;
+        _clock = clock;
+        _journal = journal;
+        _approvals = approvals;
+    }
+
+    public ApprovalRequest? GetApproval(string instanceId) => _approvals.Find(instanceId);
+
+    public void Resolve(string instanceId, string approverId, bool approve, string? comment)
+    {
+        var result = ResolveCore(instanceId, approverId, approve, comment, null);
+        if (!result.IsSuccess)
+        {
+            throw new InvalidOperationException(result.Error!.Message);
+        }
+    }
+
+    public Result<ApprovalStatus> Resolve(
+        string instanceId, string approverId, bool approve, string? comment, long expectedVersion) =>
+        ResolveCore(instanceId, approverId, approve, comment, expectedVersion);
+
+    private Result<ApprovalStatus> ResolveCore(
+        string instanceId, string approverId, bool approve, string? comment, long? expectedVersion)
+    {
+        var approval = _approvals.Find(instanceId);
+        if (approval is null)
+        {
+            return Result.Failure<ApprovalStatus>("NotFound", "No pending approval.");
+        }
+
+        var result = approval.Resolve(approverId, approve ? ApprovalStatus.Approved : ApprovalStatus.Rejected, comment,
+            expectedVersion ?? approval.RowVersion, _clock.UtcNow, DefaultPolicyDecisionPoint.Version);
+        if (!result.IsSuccess)
+        {
+            return result;
+        }
+
+        new DurableContext(instanceId, _journal).RaiseEvent("approval", approve ? "approved" : "rejected");
+        return result;
+    }
+
+    public async Task<RunSummary> RunAsync(OrchestrationInput input, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var instanceId = input.Item.Id.ToString();
+        var ctx = new DurableContext(instanceId, _journal);
+        var outputs = new List<AgentRunResult>();
+        var evidence = new List<EvidenceRecord>();
+        var claims = new List<Claim>();
+        var items = new List<DeliverableItem>();
+
+        try
+        {
+            while (!input.Plan.IsComplete)
+            {
+                var batch = input.Plan.Dispatch();
+                if (batch.Count == 0)
+                {
+                    return new RunSummary(RunOutcome.Failed, null, "No dispatchable packages (blocked by failure).", null);
+                }
+
+                // Deterministic order; steps are journaled so replay skips completed agent runs.
+                foreach (var pkg in batch)
+                {
+                    var result = await ctx.StepAsync($"agent:{pkg.Id}", () => _runtime.RunAsync(
+                        new AgentRunRequest(input.Item.Id, pkg.Id, new AgentDefinitionRef(pkg.AgentProfile, "1"), pkg.Objective, [],
+                            input.Grant, input.Budget, new CorrelationContext(input.Item.CorrelationId, null)), cancellationToken))
+                        .ConfigureAwait(false);
+
+                    if (result.Status == AgentRunStatus.ProposedAction)
+                    {
+                        result = await HandleProposedActionAsync(ctx, input, pkg, result, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (result.Status != AgentRunStatus.Succeeded)
+                    {
+                        input.Plan.Report(pkg.Id, WorkPackageState.Failed);
+                        return new RunSummary(RunOutcome.Failed, null, $"{pkg.Id}: {result.Failure?.ToString() ?? result.Status.ToString()}", null);
+                    }
+
+                    input.Plan.Report(pkg.Id, WorkPackageState.Succeeded);
+                    outputs.Add(result);
+                    claims.AddRange(result.Claims);
+                    evidence.AddRange(result.Evidence);
+                    var art = await _store.PutAsync($"{pkg.Id}.json", System.Text.Encoding.UTF8.GetBytes(result.StructuredOutput!), cancellationToken)
+                        .ConfigureAwait(false);
+                    items.Add(new DeliverableItem($"{pkg.Id}.json", "application/json", art));
+                }
+            }
+        }
+        catch (InstanceSuspendedException ex)
+        {
+            return new RunSummary(RunOutcome.Suspended, ex.WaitingFor, "Awaiting external event.", null);
+        }
+
+        var manifest = new DeliverableManifest(instanceId, 1, items, claims, evidence);
+        var acceptance = await AcceptancePipeline.Default(input.RequiredDeliverables).RunAsync(manifest, _store, cancellationToken).ConfigureAwait(false);
+        return acceptance.Passed
+            ? new RunSummary(RunOutcome.Completed, null, "Validated.", manifest)
+            : new RunSummary(RunOutcome.Failed, null, string.Join("; ", acceptance.Checks.Where(c => !c.Passed).Select(c => $"{c.Check}: {c.Detail}")), manifest);
+    }
+
+    private async Task<AgentRunResult> HandleProposedActionAsync(
+        DurableContext ctx, OrchestrationInput input, WorkPackage pkg, AgentRunResult proposal, CancellationToken cancellationToken)
+    {
+        var action = proposal.ProposedActions[0];
+        var key = ctx.InstanceId;
+        var approval = _approvals.Find(key);
+        if (approval is null)
+        {
+            approval = new ApprovalRequest(Ulid.New(_clock.UtcNow), ApprovalType.ConsequentialAction, input.Item.RequesterId, action.ActionType,
+                action.Resource, action.NormalizedArguments, input.ApproverIds, _clock.UtcNow.AddDays(7), action.Rationale);
+            _approvals.Save(key, approval);
+        }
+
+        var decision = ctx.WaitForEvent("approval");
+        if (decision != "approved")
+        {
+            return proposal with { Status = AgentRunStatus.Failed, Failure = FailureClass.ApprovalRejected };
+        }
+
+        var call = new ToolCall(action.ActionType, action.Resource, Classification.Internal, action.NormalizedArguments, pkg.AgentProfile,
+            input.Grant, approval, approval.Token);
+        var outcome = await ctx.StepAsync($"tool:{pkg.Id}", async () =>
+        {
+            var r = await _gateway.InvokeAsync(call, cancellationToken).ConfigureAwait(false);
+            return new ToolStepResult(r.Outcome, r.Reason, r.Output);
+        }).ConfigureAwait(false);
+
+        return outcome.Outcome == ToolOutcome.Completed
+            ? proposal with { Status = AgentRunStatus.Succeeded, StructuredOutput = outcome.Output ?? "{}" }
+            : proposal with { Status = AgentRunStatus.Failed, Failure = outcome.Outcome == ToolOutcome.NeedsReconciliation ? FailureClass.NonIdempotentUncertainOutcome : FailureClass.PolicyDenied };
+    }
+
+    private sealed record ToolStepResult(ToolOutcome Outcome, string Reason, string? Output);
+}

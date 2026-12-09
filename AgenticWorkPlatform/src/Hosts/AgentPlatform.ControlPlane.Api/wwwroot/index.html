@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Work Platform</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="eyebrow">CONTROL PLANE</p>
+      <h1>Agent Work Platform</h1>
+    </div>
+    <span id="connection" class="badge">Disconnected</span>
+  </header>
+  <main>
+    <section class="panel auth">
+      <h2>Connect</h2>
+      <label>Development actor ID <input id="actor" value="portal-user" autocomplete="username"></label>
+      <label>Entra access token <input id="token" type="password" placeholder="Paste a bearer token when Entra auth is enabled" autocomplete="off"></label>
+      <div class="row"><button id="connect">Connect</button><button class="secondary" id="disconnect">Clear</button></div>
+      <p class="hint">The development header works only when <code>Auth:DevHeaders</code> is enabled.</p>
+    </section>
+    <nav aria-label="Platform views">
+      <button class="tab selected" data-view="work">Work items</button>
+      <button class="tab" data-view="approvals">Approvals</button>
+      <button class="tab" data-view="agents">Agent catalog</button>
+      <button class="tab" data-view="projects">Projects</button>
+      <button class="tab" data-view="evidence">Evidence</button>
+    </nav>
+    <section id="work" class="panel view">
+      <div class="section-title"><div><p class="eyebrow">WORK MANAGEMENT</p><h2>Work items</h2></div><div class="row"><button id="audit-export" class="secondary">Export audit CSV</button><button id="refresh-work">Refresh</button></div></div>
+      <form id="create-work" class="form-grid">
+        <label>Tenant <input name="tenantId" required value="default"></label>
+        <label>Title <input name="title" required></label>
+        <label class="wide">Project ULID (optional) <input name="projectId"></label>
+        <label class="wide">Objective <input name="objective" required></label>
+        <label class="wide">Expected outcome <input name="expectedOutcome" required></label>
+        <label class="wide">Acceptance criteria (one per line) <textarea name="criteria" rows="2"></textarea></label>
+        <button type="submit">Create work item</button>
+      </form>
+      <div id="work-list" class="cards"></div>
+    </section>
+    <section id="approvals" class="panel view hidden">
+      <div class="section-title"><div><p class="eyebrow">GOVERNANCE</p><h2>Approval inbox</h2></div><button id="refresh-approvals">Refresh</button></div>
+      <div id="approval-list" class="cards"></div>
+    </section>
+    <section id="agents" class="panel view hidden">
+      <div class="section-title"><div><p class="eyebrow">CATALOG</p><h2>Agent catalog</h2></div><button id="refresh-agents">Refresh</button></div>
+      <form id="create-agent" class="form-grid">
+        <label>Name <input name="name" required></label><label>Version <input name="version" required value="1.0"></label>
+        <label class="wide">Description <input name="description" required></label>
+        <button type="submit">Register draft agent</button>
+      </form>
+      <div id="agent-list" class="cards"></div>
+    </section>
+    <section id="projects" class="panel view hidden">
+      <div class="section-title"><div><p class="eyebrow">DELIVERY</p><h2>Project dashboard</h2></div></div>
+      <form id="project-dashboard" class="form-grid">
+        <label>Project ULID <input name="projectId" required></label>
+        <label>Tenant filter (optional) <input name="tenantId"></label>
+        <button type="submit">Load dashboard</button>
+      </form>
+      <div id="project-summary" class="cards"></div>
+    </section>
+    <section id="evidence" class="panel view hidden">
+      <div class="section-title"><div><p class="eyebrow">TRACEABILITY</p><h2>Evidence explorer</h2></div><button id="refresh-evidence">Refresh</button></div>
+      <form id="upload-evidence" class="form-grid">
+        <label>Name <input name="name" required></label><label>Source reference <input name="sourceRef" required></label>
+        <label class="wide">Text evidence <textarea name="content" rows="3" required></textarea></label>
+        <button type="submit">Capture evidence</button>
+      </form>
+      <div id="evidence-list" class="cards"></div>
+    </section>
+    <p id="message" role="status" aria-live="polite"></p>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

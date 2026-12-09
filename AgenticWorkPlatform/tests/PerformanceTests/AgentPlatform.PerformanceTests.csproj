@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\WorkManagement\AgentPlatform.WorkManagement.Application\AgentPlatform.WorkManagement.Application.csproj" />
+  </ItemGroup>
+</Project>

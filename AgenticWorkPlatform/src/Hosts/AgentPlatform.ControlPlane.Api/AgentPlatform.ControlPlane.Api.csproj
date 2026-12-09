@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
+    <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter" />
+    <ProjectReference Include="..\..\WorkManagement\AgentPlatform.WorkManagement.Application\AgentPlatform.WorkManagement.Application.csproj" />
+    <ProjectReference Include="..\..\WorkManagement\AgentPlatform.WorkManagement.Infrastructure\AgentPlatform.WorkManagement.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Governance\AgentPlatform.Governance.Domain\AgentPlatform.Governance.Domain.csproj" />
+    <ProjectReference Include="..\..\Evidence\AgentPlatform.Evidence.Domain\AgentPlatform.Evidence.Domain.csproj" />
+    <ProjectReference Include="..\..\AgentRuntime\AgentPlatform.AgentRuntime.Abstractions\AgentPlatform.AgentRuntime.Abstractions.csproj" />
+    <ProjectReference Include="..\..\Integrations\AgentPlatform.ToolGateway\AgentPlatform.ToolGateway.csproj" />
+    <ProjectReference Include="..\..\Orchestration\AgentPlatform.Orchestration.Durable\AgentPlatform.Orchestration.Durable.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,15 @@
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\bin\Debug\net10.0\AgentPlatform.WorkManagement.Domain.deps.json
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\bin\Debug\net10.0\AgentPlatform.WorkManagement.Domain.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\bin\Debug\net10.0\AgentPlatform.WorkManagement.Domain.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\bin\Debug\net10.0\AgentPlatform.SharedKernel.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\bin\Debug\net10.0\AgentPlatform.SharedKernel.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.csproj.AssemblyReference.cache
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.GeneratedMSBuildEditorConfig.editorconfig
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.AssemblyInfoInputs.cache
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.AssemblyInfo.cs
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.csproj.CoreCompileInputs.cache
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPla.1A98704B.Up2Date
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\refint\AgentPlatform.WorkManagement.Domain.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\AgentPlatform.WorkManagement.Domain.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Domain\obj\Debug\net10.0\ref\AgentPlatform.WorkManagement.Domain.dll

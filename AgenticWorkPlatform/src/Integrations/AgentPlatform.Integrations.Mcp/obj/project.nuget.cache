@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "dgSpecHash": "GzaTWZqCJJw=",
+  "success": true,
+  "projectFilePath": "C:\\Source\\agent-framework\\AgenticWorkPlatform\\src\\Integrations\\AgentPlatform.Integrations.Mcp\\AgentPlatform.Integrations.Mcp.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.ai.abstractions\\10.11.0\\microsoft.extensions.ai.abstractions.10.11.0.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.caching.abstractions\\10.0.14\\microsoft.extensions.caching.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.configuration.abstractions\\10.0.14\\microsoft.extensions.configuration.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.dependencyinjection.abstractions\\10.0.14\\microsoft.extensions.dependencyinjection.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.diagnostics.abstractions\\10.0.14\\microsoft.extensions.diagnostics.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.fileproviders.abstractions\\10.0.14\\microsoft.extensions.fileproviders.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.hosting.abstractions\\10.0.14\\microsoft.extensions.hosting.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.logging.abstractions\\10.0.14\\microsoft.extensions.logging.abstractions.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.options\\10.0.14\\microsoft.extensions.options.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\microsoft.extensions.primitives\\10.0.14\\microsoft.extensions.primitives.10.0.14.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\modelcontextprotocol\\2.4.1\\modelcontextprotocol.2.4.1.nupkg.sha512",
+    "C:\\Users\\roetzt\\.nuget\\packages\\modelcontextprotocol.core\\2.4.1\\modelcontextprotocol.core.2.4.1.nupkg.sha512"
+  ],
+  "logs": []
+}

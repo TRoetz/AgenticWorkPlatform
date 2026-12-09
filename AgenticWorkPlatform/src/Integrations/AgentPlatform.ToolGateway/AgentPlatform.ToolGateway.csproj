@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\BuildingBlocks\AgentPlatform.SharedKernel\AgentPlatform.SharedKernel.csproj" />
+    <ProjectReference Include="..\..\Evidence\AgentPlatform.Evidence.Domain\AgentPlatform.Evidence.Domain.csproj" />
+    <ProjectReference Include="..\..\Governance\AgentPlatform.Governance.Domain\AgentPlatform.Governance.Domain.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,3 @@
+[*.cs]
+# Documented suppression: top-level-statement Program files declare API DTOs in the global namespace alongside Program.
+dotnet_diagnostic.CA1050.severity = none

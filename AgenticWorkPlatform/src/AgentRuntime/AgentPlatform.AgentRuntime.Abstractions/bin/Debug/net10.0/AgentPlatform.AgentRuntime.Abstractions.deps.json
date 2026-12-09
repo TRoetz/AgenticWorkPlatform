@@ -1,0 +1,90 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "AgentPlatform.AgentRuntime.Abstractions/1.0.0": {
+        "dependencies": {
+          "AgentPlatform.Evidence.Domain": "1.0.0",
+          "AgentPlatform.Governance.Domain": "1.0.0",
+          "AgentPlatform.SharedKernel": "1.0.0",
+          "AgentPlatform.WorkManagement.Domain": "1.0.0"
+        },
+        "runtime": {
+          "AgentPlatform.AgentRuntime.Abstractions.dll": {}
+        }
+      },
+      "AgentPlatform.Evidence.Domain/1.0.0": {
+        "dependencies": {
+          "AgentPlatform.SharedKernel": "1.0.0"
+        },
+        "runtime": {
+          "AgentPlatform.Evidence.Domain.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      },
+      "AgentPlatform.Governance.Domain/1.0.0": {
+        "dependencies": {
+          "AgentPlatform.SharedKernel": "1.0.0"
+        },
+        "runtime": {
+          "AgentPlatform.Governance.Domain.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      },
+      "AgentPlatform.SharedKernel/1.0.0": {
+        "runtime": {
+          "AgentPlatform.SharedKernel.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      },
+      "AgentPlatform.WorkManagement.Domain/1.0.0": {
+        "dependencies": {
+          "AgentPlatform.SharedKernel": "1.0.0"
+        },
+        "runtime": {
+          "AgentPlatform.WorkManagement.Domain.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "AgentPlatform.AgentRuntime.Abstractions/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "AgentPlatform.Evidence.Domain/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "AgentPlatform.Governance.Domain/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "AgentPlatform.SharedKernel/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "AgentPlatform.WorkManagement.Domain/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}

@@ -1,0 +1,520 @@
+using System.Text.Json;
+using AgentPlatform.AgentRuntime.Abstractions;
+using AgentPlatform.Evidence.Domain;
+using AgentPlatform.Governance.Domain;
+using AgentPlatform.Orchestration.Durable;
+using AgentPlatform.SharedKernel;
+using AgentPlatform.ToolGateway;
+using AgentPlatform.WorkManagement.Application;
+using AgentPlatform.WorkManagement.Domain;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
+
+public sealed record OrchestrationPackageRequest(
+    string Id, string Objective, string AgentProfile, IReadOnlyList<string>? DependsOn = null, bool AcceptSkippedPredecessor = false);
+
+public sealed record OrchestrationRunRequest(
+    IReadOnlyList<OrchestrationPackageRequest>? Packages,
+    int MaxParallelism = 1,
+    long MaxTokens = 10_000,
+    decimal MaxCost = 2m,
+    int MaxToolCalls = 0,
+    IReadOnlyList<string>? RequiredDeliverables = null);
+
+public sealed record ResolveOrchestrationApprovalRequest(string Decision, long ApprovalVersion, string? Comment);
+
+public sealed record OrchestrationApprovalSummary(
+    string Id, string Type, string ActionType, string TargetResource, string PayloadHash, string PolicyReason,
+    IReadOnlyCollection<string> EligibleApprovers, DateTimeOffset ExpiresAt, string Status, long Version);
+
+public static class OrchestrationEndpoints
+{
+    private const int MaxPackages = 50;
+    private const int MaxParallelism = 8;
+    private const long MaxTokens = 100_000;
+    private const decimal MaxCost = 100m;
+    private const int MaxToolCalls = 100;
+
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapPost("/work-items/{id}/orchestrate", RunAsync);
+        api.MapGet("/work-items/{id}/orchestration", GetRunAsync);
+        api.MapGet("/work-items/{id}/orchestration/deliverables/{name}", GetDeliverableAsync);
+        api.MapGet("/work-items/{id}/orchestration/approval", GetApproval);
+        api.MapPost("/work-items/{id}/orchestration/approval/resolve", ResolveApprovalAsync);
+    }
+
+    private static async Task<IResult> RunAsync(
+        string id, OrchestrationRunRequest body, HttpContext http, WorkItemService service, IServiceProvider services,
+        OrchestrationExecutionCoordinator coordinator,
+        OrchestrationRunStore runStore,
+        IConfiguration configuration, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "PlanApprover"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Ulid.TryParse(id, out var itemId))
+        {
+            return Results.NotFound();
+        }
+
+        var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+        if (item is null || !Auth.TryGetTenant(http, item.TenantId, out _))
+        {
+            return Results.NotFound();
+        }
+
+        using var runLease = coordinator.TryAcquire(itemId.ToString());
+        if (runLease is null)
+        {
+            return Results.Conflict(new { error = "OrchestrationAlreadyRunning" });
+        }
+
+        var etagResult = ReadExpectedVersion(http);
+        if (etagResult.Error is not null)
+        {
+            return etagResult.Error;
+        }
+
+        if (item.RowVersion != etagResult.Version)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "ConcurrencyConflict");
+        }
+
+        if (!TryBuildPlan(body, out var plan, out var requiredDeliverables, out var validation))
+        {
+            return validation!;
+        }
+
+        if (item.State is not (WorkItemState.Submitted or WorkItemState.Ready or WorkItemState.Running))
+        {
+            return Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() });
+        }
+
+        if (item.State == WorkItemState.Submitted && string.Equals(actor.Id, item.RequesterId, StringComparison.Ordinal))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var runtime = services.GetService<IPlatformAgentRuntime>();
+        if (runtime is null)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "OrchestrationUnavailable",
+                detail: "No IPlatformAgentRuntime has been configured for this host.");
+        }
+
+        var journal = services.GetRequiredService<IDurableJournal>();
+        var approvals = services.GetRequiredService<IApprovalStore>();
+        var artifactStore = services.GetRequiredService<IArtifactStore>();
+        var gateway = services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>();
+        var clock = services.GetRequiredService<IClock>();
+        var definition = JsonSerializer.Serialize(new { body, requiredDeliverables });
+        if (journal.TryGet(itemId.ToString(), "orchestration:definition", out var existingDefinition) &&
+            !string.Equals(existingDefinition, definition, StringComparison.Ordinal))
+        {
+            return Results.Conflict(new { error = "OrchestrationDefinitionMismatch", detail = "Resume with the original plan and budget." });
+        }
+
+        journal.Put(itemId.ToString(), "orchestration:definition", definition);
+
+        if (item.State == WorkItemState.Submitted)
+        {
+            var intake = await service.TransitionAsync(itemId, WorkItemTrigger.AcceptIntake, item.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
+            if (!intake.IsSuccess)
+            {
+                return Problems.From(intake.Error!);
+            }
+
+            var planReview = await service.TransitionAsync(itemId, WorkItemTrigger.RequirePlanApproval, intake.Value!.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
+            if (!planReview.IsSuccess)
+            {
+                return Problems.From(planReview.Error!);
+            }
+
+            var approved = await service.TransitionAsync(itemId, WorkItemTrigger.ApprovePlan, planReview.Value!.RowVersion,
+                actor, "Plan submitted and approved through the orchestration endpoint.", cancellationToken).ConfigureAwait(false);
+            if (!approved.IsSuccess)
+            {
+                return Problems.From(approved.Error!);
+            }
+
+            item = approved.Value!;
+        }
+
+        if (item.State == WorkItemState.Ready)
+        {
+            var started = await service.TransitionAsync(itemId, WorkItemTrigger.StartOrchestration, item.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
+            if (!started.IsSuccess)
+            {
+                return Problems.From(started.Error!);
+            }
+
+            item = started.Value!;
+        }
+
+        var grant = new CapabilityGrant(item.Id, [], ToClassification(item.Classification), clock.UtcNow.AddHours(1));
+        var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
+        var input = new OrchestrationInput(item, plan!, grant,
+            new BudgetEnvelope(body.MaxTokens, body.MaxCost, body.MaxToolCalls, maxRetries: 0),
+            eligibleApprovers, requiredDeliverables!);
+        var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gateway, artifactStore, clock, journal, approvals);
+        var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
+        runStore.Save(itemId.ToString(), summary);
+
+        if (summary.Outcome == RunOutcome.Suspended)
+        {
+            var trigger = summary.WaitingFor == "approval" ? WorkItemTrigger.ProposeGatedAction : WorkItemTrigger.Suspend;
+            var suspended = await service.TransitionAsync(itemId, trigger, item.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), summary.WaitingFor, cancellationToken).ConfigureAwait(false);
+            if (!suspended.IsSuccess)
+            {
+                return Problems.From(suspended.Error!);
+            }
+
+            item = suspended.Value!;
+        }
+        else if (summary.Outcome == RunOutcome.Completed)
+        {
+            var output = await service.TransitionAsync(itemId, WorkItemTrigger.OutputProduced, item.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
+            if (!output.IsSuccess)
+            {
+                return Problems.From(output.Error!);
+            }
+
+            var acceptedForReview = await service.TransitionAsync(itemId, WorkItemTrigger.ValidationPassedNeedsAcceptance, output.Value!.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
+            if (!acceptedForReview.IsSuccess)
+            {
+                return Problems.From(acceptedForReview.Error!);
+            }
+
+            item = acceptedForReview.Value!;
+        }
+        else if (summary.Manifest is not null)
+        {
+            var output = await service.TransitionAsync(itemId, WorkItemTrigger.OutputProduced, item.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
+            if (!output.IsSuccess)
+            {
+                return Problems.From(output.Error!);
+            }
+
+            var revision = await service.TransitionAsync(itemId, WorkItemTrigger.ValidationFailedRetry, output.Value!.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), summary.Detail, cancellationToken).ConfigureAwait(false);
+            if (!revision.IsSuccess)
+            {
+                return Problems.From(revision.Error!);
+            }
+
+            item = revision.Value!;
+        }
+        else
+        {
+            var failed = await service.TransitionAsync(itemId, WorkItemTrigger.TerminalFailure, item.RowVersion,
+                new Actor("platform-orchestrator", ActorKind.System), summary.Detail, cancellationToken).ConfigureAwait(false);
+            if (!failed.IsSuccess)
+            {
+                return Problems.From(failed.Error!);
+            }
+
+            item = failed.Value!;
+        }
+
+        http.Response.Headers.ETag = $"\"{item.RowVersion}\"";
+        return summary.Outcome switch
+        {
+            RunOutcome.Suspended => Results.Accepted($"/api/v1/work-items/{itemId}/orchestration/approval", RunResponse(item, summary)),
+            RunOutcome.Failed => Results.Json(RunResponse(item, summary), statusCode: StatusCodes.Status422UnprocessableEntity),
+            _ => Results.Ok(RunResponse(item, summary)),
+        };
+    }
+
+    private static async Task<IResult> GetRunAsync(
+        string id, HttpContext http, WorkItemService service, OrchestrationRunStore runStore, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "WorkRequester", "PlanApprover", "ProjectManager", "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var item = await FindTenantItemAsync(id, http, service, cancellationToken).ConfigureAwait(false);
+        if (item is null)
+        {
+            return Results.NotFound();
+        }
+
+        var run = runStore.Find(item.Id.ToString());
+        return run is null ? Results.NotFound() : Results.Ok(RunResponse(item, run));
+    }
+
+    private static async Task<IResult> GetDeliverableAsync(
+        string id, string name, HttpContext http, WorkItemService service, OrchestrationRunStore runStore,
+        IArtifactStore artifactStore, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "WorkRequester", "PlanApprover", "ProjectManager", "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var item = await FindTenantItemAsync(id, http, service, cancellationToken).ConfigureAwait(false);
+        var run = item is null ? null : runStore.Find(item.Id.ToString());
+        var deliverable = run?.Manifest?.Items.SingleOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
+        if (deliverable is null)
+        {
+            return Results.NotFound();
+        }
+
+        var content = await artifactStore.GetAsync(deliverable.Artifact, cancellationToken).ConfigureAwait(false);
+        return content is null
+            ? Results.Problem(statusCode: StatusCodes.Status410Gone, title: "ArtifactUnavailable",
+                detail: "The in-memory artifact is no longer available.")
+            : Results.File(content, deliverable.MediaType, deliverable.Name);
+    }
+
+    private static async Task<IResult> GetApproval(
+        string id, HttpContext http, WorkItemService service, IApprovalStore approvals, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ActionApprover", "PlanApprover", "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var item = await FindTenantItemAsync(id, http, service, cancellationToken).ConfigureAwait(false);
+        if (item is null)
+        {
+            return Results.NotFound();
+        }
+
+        var approval = approvals.Find(item.Id.ToString());
+        return approval is null
+            ? Results.NotFound()
+            : Results.Ok(ToSummary(approval));
+    }
+
+    private static async Task<IResult> ResolveApprovalAsync(
+        string id, ResolveOrchestrationApprovalRequest body, HttpContext http, WorkItemService service,
+        IServiceProvider services, IClock clock, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ActionApprover"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var item = await FindTenantItemAsync(id, http, service, cancellationToken).ConfigureAwait(false);
+        if (item is null)
+        {
+            return Results.NotFound();
+        }
+
+        if (item.State != WorkItemState.AwaitingActionApproval)
+        {
+            return Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() });
+        }
+
+        var etag = ReadExpectedVersion(http);
+        if (etag.Error is not null)
+        {
+            return etag.Error;
+        }
+
+        if (item.RowVersion != etag.Version)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "ConcurrencyConflict");
+        }
+
+        var approve = string.Equals(body.Decision, "Approved", StringComparison.OrdinalIgnoreCase);
+        if (!approve && !string.Equals(body.Decision, "Rejected", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["decision"] = ["Decision must be Approved or Rejected."] });
+        }
+
+        var runtime = services.GetService<IPlatformAgentRuntime>();
+        if (runtime is null)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "OrchestrationUnavailable");
+        }
+
+        var orchestrator = new WorkItemOrchestrator(
+            new GuardedAgentRuntime(runtime),
+            services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
+            services.GetRequiredService<IArtifactStore>(),
+            clock,
+            services.GetRequiredService<IDurableJournal>(),
+            services.GetRequiredService<IApprovalStore>());
+        var result = orchestrator.Resolve(item.Id.ToString(), actor.Id, approve, body.Comment, body.ApprovalVersion);
+        if (!result.IsSuccess)
+        {
+            return Problems.From(result.Error!);
+        }
+
+        var resumed = await service.TransitionAsync(item.Id, WorkItemTrigger.ResolveAction, item.RowVersion, actor,
+            body.Decision, cancellationToken).ConfigureAwait(false);
+        if (!resumed.IsSuccess)
+        {
+            return Problems.From(resumed.Error!);
+        }
+
+        http.Response.Headers.ETag = $"\"{resumed.Value!.RowVersion}\"";
+        return Results.Ok(new { approval = ToSummary(orchestrator.GetApproval(item.Id.ToString())!), workItem = WorkItemDto.From(resumed.Value!) });
+    }
+
+    private static async Task<WorkItem?> FindTenantItemAsync(
+        string id, HttpContext http, WorkItemService service, CancellationToken cancellationToken)
+    {
+        var item = Ulid.TryParse(id, out var itemId) ? await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false) : null;
+        return item is not null && Auth.TryGetTenant(http, item.TenantId, out _) ? item : null;
+    }
+
+    private static bool TryBuildPlan(
+        OrchestrationRunRequest request, out WorkPlan? plan, out IReadOnlyList<string>? requiredDeliverables, out IResult? validation)
+    {
+        plan = null;
+        requiredDeliverables = null;
+        validation = null;
+        if (request.Packages is not { Count: > 0 and <= MaxPackages } ||
+            request.MaxParallelism is < 1 or > MaxParallelism ||
+            request.MaxTokens is < 1 or > MaxTokens ||
+            request.MaxCost is <= 0 or > MaxCost ||
+            request.MaxToolCalls is < 0 or > MaxToolCalls)
+        {
+            validation = Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["request"] = ["Provide 1-50 packages, parallelism 1-8, tokens 1-100000, cost greater than 0 and at most 100, and tool calls 0-100."],
+            });
+            return false;
+        }
+
+        foreach (var package in request.Packages)
+        {
+            if (!IsSafePackageId(package.Id) || string.IsNullOrWhiteSpace(package.Objective) || package.Objective.Length > 4_000 ||
+                string.IsNullOrWhiteSpace(package.AgentProfile) || package.AgentProfile.Length > 128 ||
+                package.DependsOn?.Any(x => !IsSafePackageId(x)) == true)
+            {
+                validation = Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["packages"] = ["Package IDs must be safe identifiers; each package needs an objective and agent profile."],
+                });
+                return false;
+            }
+        }
+
+        try
+        {
+            plan = new WorkPlan(request.Packages.Select(p =>
+                new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor)), request.MaxParallelism);
+        }
+        catch (ArgumentException ex)
+        {
+            validation = Results.ValidationProblem(new Dictionary<string, string[]> { ["packages"] = [ex.Message] });
+            return false;
+        }
+
+        var deliverables = request.RequiredDeliverables ?? request.Packages.Select(p => $"{p.Id}.json").ToArray();
+        if (deliverables.Count is 0 or > MaxPackages || deliverables.Any(string.IsNullOrWhiteSpace) ||
+            deliverables.Distinct(StringComparer.Ordinal).Count() != deliverables.Count)
+        {
+            validation = Results.ValidationProblem(new Dictionary<string, string[]> { ["requiredDeliverables"] = ["Provide unique, non-empty required deliverable names."] });
+            return false;
+        }
+
+        requiredDeliverables = deliverables;
+        return true;
+    }
+
+    private static bool IsSafePackageId(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 64 &&
+        char.IsAsciiLetterOrDigit(value[0]) &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static Classification ToClassification(DataClassification classification) => classification switch
+    {
+        DataClassification.Public => Classification.Public,
+        DataClassification.Internal => Classification.Internal,
+        DataClassification.Confidential => Classification.Confidential,
+        DataClassification.Restricted => Classification.Restricted,
+        _ => throw new ArgumentOutOfRangeException(nameof(classification)),
+    };
+
+    private static OrchestrationApprovalSummary ToSummary(ApprovalRequest approval) =>
+        new(approval.Id.ToString(), approval.Type.ToString(), approval.ActionType, approval.TargetResource, approval.PayloadHash,
+            approval.PolicyReason, approval.EligibleApprovers, approval.ExpiresAt, approval.Status.ToString(), approval.RowVersion);
+
+    private static object RunResponse(WorkItem item, RunSummary summary) => new
+    {
+        workItem = WorkItemDto.From(item),
+        run = summary,
+        deliverables = summary.Manifest?.Items.Select(x => new
+        {
+            x.Name,
+            x.MediaType,
+            url = $"/api/v1/work-items/{item.Id}/orchestration/deliverables/{Uri.EscapeDataString(x.Name)}",
+        }),
+    };
+
+    private static (long Version, IResult? Error) ReadExpectedVersion(HttpContext http)
+    {
+        var ifMatch = http.Request.Headers.IfMatch.FirstOrDefault()?.Trim('"');
+        return long.TryParse(ifMatch, out var version)
+            ? (version, null)
+            : (0, Results.Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "PreconditionRequired",
+                detail: "If-Match header with the current ETag is required."));
+    }
+}
+
+public sealed class OrchestrationExecutionCoordinator
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
+
+    public IDisposable? TryAcquire(string instanceId)
+    {
+        var semaphore = _locks.GetOrAdd(instanceId, static _ => new SemaphoreSlim(1, 1));
+        return semaphore.Wait(0) ? new Lease(semaphore) : null;
+    }
+
+    private sealed class Lease(SemaphoreSlim semaphore) : IDisposable
+    {
+        private SemaphoreSlim? _semaphore = semaphore;
+
+        public void Dispose() => Interlocked.Exchange(ref _semaphore, null)?.Release();
+    }
+}
+
+public sealed class OrchestrationRunStore
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RunSummary> _runs = new(StringComparer.Ordinal);
+
+    public RunSummary? Find(string instanceId) => _runs.GetValueOrDefault(instanceId);
+
+    public void Save(string instanceId, RunSummary summary) => _runs[instanceId] = summary;
+}

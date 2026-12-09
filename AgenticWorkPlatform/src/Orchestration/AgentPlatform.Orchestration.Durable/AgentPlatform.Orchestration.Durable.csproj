@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.DurableTask.Client.AzureManaged" />
+    <ProjectReference Include="..\..\BuildingBlocks\AgentPlatform.SharedKernel\AgentPlatform.SharedKernel.csproj" />
+    <ProjectReference Include="..\..\WorkManagement\AgentPlatform.WorkManagement.Domain\AgentPlatform.WorkManagement.Domain.csproj" />
+    <ProjectReference Include="..\..\Governance\AgentPlatform.Governance.Domain\AgentPlatform.Governance.Domain.csproj" />
+    <ProjectReference Include="..\..\Evidence\AgentPlatform.Evidence.Domain\AgentPlatform.Evidence.Domain.csproj" />
+    <ProjectReference Include="..\..\AgentRuntime\AgentPlatform.AgentRuntime.Abstractions\AgentPlatform.AgentRuntime.Abstractions.csproj" />
+    <ProjectReference Include="..\..\Integrations\AgentPlatform.ToolGateway\AgentPlatform.ToolGateway.csproj" />
+  </ItemGroup>
+</Project>

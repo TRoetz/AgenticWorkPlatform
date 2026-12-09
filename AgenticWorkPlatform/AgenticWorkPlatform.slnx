@@ -1,0 +1,40 @@
+<Solution>
+  <Folder Name="/src/BuildingBlocks/">
+    <Project Path="src/BuildingBlocks/AgentPlatform.SharedKernel/AgentPlatform.SharedKernel.csproj" />
+  </Folder>
+  <Folder Name="/src/WorkManagement/">
+    <Project Path="src/WorkManagement/AgentPlatform.WorkManagement.Domain/AgentPlatform.WorkManagement.Domain.csproj" />
+    <Project Path="src/WorkManagement/AgentPlatform.WorkManagement.Application/AgentPlatform.WorkManagement.Application.csproj" />
+    <Project Path="src/WorkManagement/AgentPlatform.WorkManagement.Infrastructure/AgentPlatform.WorkManagement.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Governance/">
+    <Project Path="src/Governance/AgentPlatform.Governance.Domain/AgentPlatform.Governance.Domain.csproj" />
+  </Folder>
+  <Folder Name="/src/Evidence/">
+    <Project Path="src/Evidence/AgentPlatform.Evidence.Domain/AgentPlatform.Evidence.Domain.csproj" />
+  </Folder>
+  <Folder Name="/src/AgentRuntime/">
+    <Project Path="src/AgentRuntime/AgentPlatform.AgentRuntime.Abstractions/AgentPlatform.AgentRuntime.Abstractions.csproj" />
+    <Project Path="src/AgentRuntime/AgentPlatform.AgentRuntime.Maf/AgentPlatform.AgentRuntime.Maf.csproj" />
+  </Folder>
+  <Folder Name="/src/Integrations/">
+    <Project Path="src/Integrations/AgentPlatform.ToolGateway/AgentPlatform.ToolGateway.csproj" />
+    <Project Path="src/Integrations/AgentPlatform.Integrations.Mcp/AgentPlatform.Integrations.Mcp.csproj" />
+    <Project Path="src/Integrations/AgentPlatform.Integrations.ExternalRead/AgentPlatform.Integrations.ExternalRead.csproj" />
+  </Folder>
+  <Folder Name="/src/Orchestration/">
+    <Project Path="src/Orchestration/AgentPlatform.Orchestration.Durable/AgentPlatform.Orchestration.Durable.csproj" />
+  </Folder>
+  <Folder Name="/src/Hosts/">
+    <Project Path="src/Hosts/AgentPlatform.ControlPlane.Api/AgentPlatform.ControlPlane.Api.csproj" />
+  </Folder>
+  <Folder Name="/Demo/">
+    <Project Path="Demo/AgentTeamDemo/AgentTeamDemo.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/IntegrationTests/AgentPlatform.IntegrationTests/AgentPlatform.IntegrationTests.csproj" />
+    <Project Path="tests/ArchitectureTests/AgentPlatform.ArchitectureTests/AgentPlatform.ArchitectureTests.csproj" />
+    <Project Path="tests/UnitTests/AgentPlatform.UnitTests/AgentPlatform.UnitTests.csproj" />
+    <Project Path="tests/PerformanceTests/AgentPlatform.PerformanceTests.csproj" />
+  </Folder>
+</Solution>

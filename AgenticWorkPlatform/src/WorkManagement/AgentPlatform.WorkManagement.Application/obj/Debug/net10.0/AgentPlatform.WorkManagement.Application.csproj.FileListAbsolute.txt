@@ -1,0 +1,17 @@
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.WorkManagement.Application.deps.json
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.WorkManagement.Application.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.WorkManagement.Application.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.SharedKernel.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.WorkManagement.Domain.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.WorkManagement.Domain.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\bin\Debug\net10.0\AgentPlatform.SharedKernel.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.csproj.AssemblyReference.cache
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.GeneratedMSBuildEditorConfig.editorconfig
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.AssemblyInfoInputs.cache
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.AssemblyInfo.cs
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.csproj.CoreCompileInputs.cache
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPla.A7785298.Up2Date
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\refint\AgentPlatform.WorkManagement.Application.dll
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\AgentPlatform.WorkManagement.Application.pdb
+C:\Source\agent-framework\AgenticWorkPlatform\src\WorkManagement\AgentPlatform.WorkManagement.Application\obj\Debug\net10.0\ref\AgentPlatform.WorkManagement.Application.dll
