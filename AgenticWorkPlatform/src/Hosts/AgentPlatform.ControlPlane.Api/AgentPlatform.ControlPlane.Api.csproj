@@ -14,6 +14,8 @@
     <ProjectReference Include="..\..\WorkManagement\AgentPlatform.WorkManagement.Application\AgentPlatform.WorkManagement.Application.csproj" />
     <ProjectReference Include="..\..\WorkManagement\AgentPlatform.WorkManagement.Infrastructure\AgentPlatform.WorkManagement.Infrastructure.csproj" />
     <ProjectReference Include="..\..\Governance\AgentPlatform.Governance.Domain\AgentPlatform.Governance.Domain.csproj" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
+    <ProjectReference Include="..\..\AgentRuntime\AgentPlatform.AgentRuntime.Maf\AgentPlatform.AgentRuntime.Maf.csproj" />
     <ProjectReference Include="..\..\Evidence\AgentPlatform.Evidence.Domain\AgentPlatform.Evidence.Domain.csproj" />
     <ProjectReference Include="..\..\AgentRuntime\AgentPlatform.AgentRuntime.Abstractions\AgentPlatform.AgentRuntime.Abstractions.csproj" />
     <ProjectReference Include="..\..\Integrations\AgentPlatform.ToolGateway\AgentPlatform.ToolGateway.csproj" />

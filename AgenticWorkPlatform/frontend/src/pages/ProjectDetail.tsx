@@ -191,6 +191,10 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
             ))}
           </select>
           <input className="full" placeholder="Objective" value={p.objective} onChange={e => updatePackage(i, { objective: e.target.value })} />
+          <label className="chk" title="Suspend the run on an approval gate before this package executes">
+            <input type="checkbox" checked={p.requiresApproval ?? false} onChange={e => updatePackage(i, { requiresApproval: e.target.checked })} />
+            Requires approval
+          </label>
         </div>
       ))}
     </Panel>

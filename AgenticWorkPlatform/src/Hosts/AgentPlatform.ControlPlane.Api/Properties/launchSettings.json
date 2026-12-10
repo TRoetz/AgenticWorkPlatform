@@ -4,7 +4,10 @@
       "commandName": "Project",
       "applicationUrl": "http://localhost:5080",
       "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Development"
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "Persistence__Provider": "Sqlite",
+        "Persistence__EnsureCreated": "true",
+        "ConnectionStrings__Platform": "Data Source=App_Data/platform/agent-platform.db"
       }
     }
   }

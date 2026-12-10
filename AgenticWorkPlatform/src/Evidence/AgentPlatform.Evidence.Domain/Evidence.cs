@@ -183,3 +183,9 @@ public sealed class RequiredItemsCheck : IAcceptanceCheck
         return Task.FromResult(new AcceptanceCheckResult(Name, missing.Count == 0, missing.Count == 0 ? "Complete." : $"Missing: {string.Join(", ", missing)}"));
     }
 }
+
+/// <summary>Sink for evidence produced during a run; implementations persist records for the evidence API.</summary>
+public interface IEvidenceSink
+{
+    void Capture(string tenantId, EvidenceRecord record);
+}

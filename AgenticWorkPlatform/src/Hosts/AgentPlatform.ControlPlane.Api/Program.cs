@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Mvc;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
+using Microsoft.Extensions.AI;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
@@ -23,10 +24,10 @@ builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
 builder.Services.AddSingleton<IClock, SystemClock>();
-builder.Services.AddSingleton<IDurableJournal, InMemoryDurableJournal>();
-builder.Services.AddSingleton<IApprovalStore, InMemoryApprovalStore>();
 var platformDataDir = builder.Configuration["Platform:DataDirectory"]
     ?? Path.Combine(builder.Environment.ContentRootPath, "App_Data", "platform");
+builder.Services.AddSingleton<IDurableJournal>(new FileDurableJournal(Path.Combine(platformDataDir, "journal")));
+builder.Services.AddSingleton<IApprovalStore>(new FileApprovalStore(Path.Combine(platformDataDir, "approvals")));
 builder.Services.AddSingleton<IArtifactStore>(new FileArtifactStore(Path.Combine(platformDataDir, "artifacts")));
 builder.Services.AddSingleton<ToolRegistry>();
 builder.Services.AddSingleton<IPolicyDecisionPoint, DefaultPolicyDecisionPoint>();
@@ -35,9 +36,17 @@ builder.Services.AddSingleton<IToolAdapter, UnconfiguredToolAdapter>();
 builder.Services.AddSingleton<AgentPlatform.ToolGateway.ToolGateway>();
 builder.Services.AddSingleton<OrchestrationExecutionCoordinator>();
 builder.Services.AddSingleton<OrchestrationRunStore>();
-if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Orchestration:EnableFakeRuntime"))
+builder.Services.AddSingleton(sp => new AutopilotService(platformDataDir, builder.Configuration.GetValue<bool>("Autopilot:Enabled")));
+builder.Services.AddSingleton<IAutopilotPolicy>(sp => sp.GetRequiredService<AutopilotService>());
+var aiEndpoint = builder.Configuration["Ai:Endpoint"];
+var wantFakeRuntime = builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Orchestration:EnableFakeRuntime");
+if (wantFakeRuntime)
 {
     builder.Services.AddSingleton<IPlatformAgentRuntime, FakeAgentRuntime>();
+}
+else if (!string.IsNullOrWhiteSpace(aiEndpoint))
+{
+    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, aiEndpoint));
 }
 
 var persistenceProvider = builder.Configuration["Persistence:Provider"] ?? "InMemory";
@@ -109,6 +118,7 @@ else
 
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton(sp => new PlatformFeatureStore(platformDataDir, sp.GetRequiredService<IArtifactStore>()));
+builder.Services.AddSingleton<AgentPlatform.Evidence.Domain.IEvidenceSink>(sp => sp.GetRequiredService<PlatformFeatureStore>());
 var openTelemetry = builder.Services.AddOpenTelemetry();
 openTelemetry.WithTracing(tracing =>
 {
@@ -167,6 +177,25 @@ app.Use(async (context, next) =>
     context.Response.Headers["X-Frame-Options"] = "DENY";
     context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
     context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+    await next();
+});
+// SPA client routes: rewrite unknown non-API GET paths to the app root so deep links
+// survive refresh; static files then serve index.html. API paths are untouched, so
+// unknown /api routes stay 404. (An endpoint MapFallback was rejected here: with a
+// fallback endpoint registered the router stopped matching POST /work-items/{id}/cancel.)
+app.Use(async (context, next) =>
+{
+    if (context.Request.Method is "GET" or "HEAD" && !context.Request.Path.StartsWithSegments("/api"))
+    {
+        var relative = context.Request.Path.Value?.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+        var known = !string.IsNullOrEmpty(relative)
+            && File.Exists(Path.Combine(app.Environment.WebRootPath ?? "wwwroot", relative));
+        if (!known)
+        {
+            context.Request.Path = "/";
+        }
+    }
+
     await next();
 });
 app.UseDefaultFiles();
@@ -319,6 +348,64 @@ api.MapPost("/work-items/{id}/resubmit", async (string id, HttpContext http, Wor
         : Results.StatusCode(StatusCodes.Status403Forbidden);
 });
 
+
+api.MapGet("/autopilot", (HttpContext http, AutopilotService autopilot) =>
+{
+    if (Auth.Resolve(http) is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (!Auth.HasRole(http, "ActionApprover", "PlanApprover", "Auditor"))
+    {
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    }
+
+    return Results.Ok(new { enabled = autopilot.Enabled });
+});
+
+api.MapPut("/autopilot", (AutopilotToggle body, HttpContext http, AutopilotService autopilot) =>
+{
+    if (Auth.Resolve(http) is not { } actor)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (!Auth.HasRole(http, "ActionApprover", "PlanApprover"))
+    {
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    }
+
+    autopilot.Set(body.Enabled);
+    return Results.Ok(new { enabled = autopilot.Enabled, setBy = actor.Id });
+});
+static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint)
+{
+    var ai = configuration.GetSection("Ai");
+    var model = ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
+    var keyVariable = ai["ApiKeyEnvironmentVariable"] ?? "OPENAI_API_KEY";
+    var apiKey = Environment.GetEnvironmentVariable(keyVariable);
+    if (string.IsNullOrWhiteSpace(apiKey))
+    {
+        throw new InvalidOperationException($"Set the '{keyVariable}' environment variable to use a live AI endpoint.");
+    }
+
+    var options = new OpenAI.OpenAIClientOptions
+    {
+        Endpoint = new Uri(endpoint),
+        // Local inference servers under load can exceed the 100s client default; make the request timeout explicit.
+        NetworkTimeout = TimeSpan.FromSeconds(ai.GetValue("TimeoutSeconds", 600)),
+    };
+    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(apiKey), options).AsIChatClient();
+    var instructions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var child in ai.GetSection("AgentInstructions").GetChildren())
+    {
+        instructions[child.Key] = child.Value ?? string.Empty;
+    }
+
+    return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(chat, model, definition => instructions.GetValueOrDefault(definition.Name, string.Empty));
+}
+
 PlatformEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);
@@ -383,6 +470,8 @@ public sealed record CreateWorkItemRequest(
     string? Scope = null, string? Exclusions = null, DateTimeOffset? Deadline = null, string? SourceSystemId = null);
 
 public sealed record CancelRequest(string? Reason);
+
+public sealed record AutopilotToggle(bool Enabled);
 
 internal sealed class UnconfiguredToolAdapter : IToolAdapter
 {

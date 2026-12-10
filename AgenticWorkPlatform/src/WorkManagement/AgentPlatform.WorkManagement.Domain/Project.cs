@@ -4,7 +4,7 @@ namespace AgentPlatform.WorkManagement.Domain;
 
 /// <summary>A single work package inside a project's stored plan template (mirrors the orchestration request shape).</summary>
 public sealed record ProjectPackage(
-    string Id, string Objective, string AgentProfile, IReadOnlyList<string>? DependsOn = null, bool AcceptSkippedPredecessor = false);
+    string Id, string Objective, string AgentProfile, IReadOnlyList<string>? DependsOn = null, bool AcceptSkippedPredecessor = false, bool RequiresApproval = false);
 
 /// <summary>Reusable plan template: packages plus scheduling and deliverable requirements.</summary>
 public sealed record ProjectPlanTemplate(

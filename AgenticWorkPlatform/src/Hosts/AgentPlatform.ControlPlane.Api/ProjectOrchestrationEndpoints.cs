@@ -128,7 +128,7 @@ public static class ProjectOrchestrationEndpoints
 
         // Journal the run definition so later resumes through POST /work-items/{id}/orchestrate match byte-for-byte.
         var runRequest = new OrchestrationRunRequest(
-            [.. project.Plan.Packages.Select(p => new OrchestrationPackageRequest(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor))],
+            [.. project.Plan.Packages.Select(p => new OrchestrationPackageRequest(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
             project.Plan.MaxParallelism, project.MaxTokens, project.MaxCost, project.MaxToolCalls, project.Plan.RequiredDeliverables);
         var requiredDeliverables = runRequest.RequiredDeliverables ?? [.. runRequest.Packages!.Select(p => $"{p.Id}.json")];
         var journal = services.GetRequiredService<IDurableJournal>();
@@ -152,7 +152,7 @@ public static class ProjectOrchestrationEndpoints
         }
 
         var plan = new WorkPlan(
-            [.. project.Plan.Packages.Select(p => new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor))],
+            [.. project.Plan.Packages.Select(p => new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
             project.Plan.MaxParallelism);
         var input = new OrchestrationInput(item, plan, grant,
             new BudgetEnvelope(project.MaxTokens, project.MaxCost, project.MaxToolCalls, maxRetries: 0),
@@ -160,7 +160,8 @@ public static class ProjectOrchestrationEndpoints
 
         var orchestrator = new WorkItemOrchestrator(
             new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
-            services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>());
+            services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>(),
+            services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
         return (item, summary);
     }

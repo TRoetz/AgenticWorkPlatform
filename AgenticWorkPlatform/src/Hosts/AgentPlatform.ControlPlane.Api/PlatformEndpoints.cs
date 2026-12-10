@@ -21,11 +21,11 @@ public sealed record EvidenceSummary(
     string Id, string Type, string SourceRef, string ContentHash, string? Locator, DateTimeOffset CapturedAt,
     string MediaType, string ArtifactUri, long Length);
 
-public sealed class PlatformFeatureStore
+public sealed class PlatformFeatureStore : IEvidenceSink
 {
     private readonly ConcurrentDictionary<string, (ApprovalRequest Approval, string TenantId)> _approvals = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AgentCatalogEntry> _agents = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (EvidenceRecord Record, ArtifactRef Artifact, string MediaType, string TenantId)> _evidence = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (EvidenceRecord Record, ArtifactRef? Artifact, string? MediaType, string TenantId)> _evidence = new(StringComparer.Ordinal);
     private readonly IArtifactStore _artifacts;
     private readonly string _approvalsFile;
     private readonly string _evidenceFile;
@@ -63,7 +63,7 @@ public sealed class PlatformFeatureStore
 
     public IEnumerable<EvidenceSummary> EvidenceFor(string tenantId) =>
         _evidence.Values.Where(x => x.TenantId == tenantId).Select(x => new EvidenceSummary(x.Record.EvidenceId, x.Record.Type.ToString(), x.Record.SourceRef,
-            x.Record.ContentHash, x.Record.Locator, x.Record.CapturedAt, x.MediaType, x.Artifact.Uri, x.Artifact.Length));
+            x.Record.ContentHash, x.Record.Locator, x.Record.CapturedAt, x.MediaType ?? string.Empty, x.Artifact?.Uri ?? string.Empty, x.Artifact?.Length ?? 0));
 
     public async Task<EvidenceSummary> AddEvidenceAsync(
         string tenantId, string name, string mediaType, string sourceRef, string? locator, byte[] content, IClock clock, CancellationToken ct)
@@ -78,9 +78,21 @@ public sealed class PlatformFeatureStore
     }
 
     public async Task<byte[]?> GetEvidenceAsync(string id, string tenantId, CancellationToken ct) =>
-        _evidence.TryGetValue(id, out var item) && item.TenantId == tenantId
-            ? await _artifacts.GetAsync(item.Artifact, ct).ConfigureAwait(false)
+        _evidence.TryGetValue(id, out var item) && item.TenantId == tenantId && item.Artifact is { } artifact
+            ? await _artifacts.GetAsync(artifact, ct).ConfigureAwait(false)
             : null;
+
+    /// <summary>Records evidence produced during an agent run: hash and source reference only, no payload artifact.</summary>
+    public void Capture(string tenantId, EvidenceRecord record)
+    {
+        if (_evidence.ContainsKey(record.EvidenceId))
+        {
+            return;
+        }
+
+        _evidence[record.EvidenceId] = (record, null, null, tenantId);
+        SaveEvidence();
+    }
 
     private void Load()
     {
@@ -148,7 +160,7 @@ internal sealed record PersistedApproval(
 
 internal sealed record PersistedEvidence(
     string TenantId, string EvidenceId, EvidenceType Type, string SourceRef, string ContentHash, string? Locator,
-    DateTimeOffset CapturedAt, string MediaType, ArtifactRef Artifact);
+    DateTimeOffset CapturedAt, string? MediaType, ArtifactRef? Artifact);
 
 internal static class PlatformStoreJson
 {
@@ -250,6 +262,11 @@ public static class PlatformEndpoints
             }
 
             if (!Auth.HasRole(http, "ActionApprover", "DeliverableAcceptor"))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            if (string.Equals(actor.Id, AgentPlatform.Orchestration.Durable.WorkItemOrchestrator.AutopilotApproverId, StringComparison.Ordinal))
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }

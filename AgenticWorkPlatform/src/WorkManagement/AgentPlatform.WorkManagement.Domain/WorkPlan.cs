@@ -26,13 +26,14 @@ public static class FailurePolicy
 
 public sealed class WorkPackage
 {
-    public WorkPackage(string id, string objective, string agentProfile, IEnumerable<string>? dependsOn = null, bool acceptSkippedPredecessor = false)
+    public WorkPackage(string id, string objective, string agentProfile, IEnumerable<string>? dependsOn = null, bool acceptSkippedPredecessor = false, bool requiresApproval = false)
     {
         Id = id;
         Objective = objective;
         AgentProfile = agentProfile;
         DependsOn = [.. dependsOn ?? []];
         AcceptSkippedPredecessor = acceptSkippedPredecessor;
+        RequiresApproval = requiresApproval;
         State = DependsOn.Count == 0 ? WorkPackageState.Ready : WorkPackageState.Blocked;
     }
 
@@ -46,6 +47,9 @@ public sealed class WorkPackage
 
     /// <summary>Explicit routing rule allowing Skipped/Compensated predecessors to satisfy this dependency.</summary>
     public bool AcceptSkippedPredecessor { get; }
+
+    /// <summary>Consequential packages suspend the run on an approval gate before the agent executes; autopilot may auto-grant.</summary>
+    public bool RequiresApproval { get; }
 
     public WorkPackageState State { get; internal set; }
 }

@@ -285,7 +285,7 @@ public class OrchestrationTests
     private static readonly TestClock Clock = new();
 
     private static (WorkItemOrchestrator Orch, FakeAgentRuntime Runtime, InMemoryDurableJournal Journal, InMemoryApprovalStore Approvals, InMemoryArtifactStore Store, StubAdapter Adapter)
-        Make(Func<AgentRunRequest, AgentRunResult>? behaviour = null, InMemoryDurableJournal? journal = null, InMemoryApprovalStore? approvals = null, InMemoryArtifactStore? store = null)
+        Make(Func<AgentRunRequest, AgentRunResult>? behaviour = null, InMemoryDurableJournal? journal = null, InMemoryApprovalStore? approvals = null, InMemoryArtifactStore? store = null, IAutopilotPolicy? autopilot = null)
     {
         var registry = new ToolRegistry();
         registry.Register(new ToolRegistration("create_pr", ToolClass.CreateReversible, "gh", ToolReviewState.Approved, true));
@@ -295,7 +295,12 @@ public class OrchestrationTests
         store ??= new InMemoryArtifactStore();
         var adapter = new StubAdapter();
         var gw = new ToolGateway.ToolGateway(registry, new DefaultPolicyDecisionPoint(), adapter, new SideEffectLedger(), Clock);
-        return (new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gw, store, Clock, journal, approvals), runtime, journal, approvals, store, adapter);
+        return (new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gw, store, Clock, journal, approvals, autopilot), runtime, journal, approvals, store, adapter);
+    }
+
+    private sealed class StaticAutopilot(bool enabled) : IAutopilotPolicy
+    {
+        public bool Enabled { get; } = enabled;
     }
 
     private sealed class StubAdapter : IToolAdapter
@@ -453,6 +458,43 @@ public class OrchestrationTests
         var resumed = await orch2.RunAsync(Extended(), CancellationToken.None);
         resumed.Outcome.Should().Be(RunOutcome.Completed, resumed.Detail);
         adapter2.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Gated_package_suspends_before_agent_runs_and_completes_after_approval()
+    {
+        var (orch, runtime, _, approvals, _, _) = Make();
+        var input = Input(new WorkPackage("a", "obj", "Dev", requiresApproval: true));
+        var run = await orch.RunAsync(input, CancellationToken.None);
+        run.Outcome.Should().Be(RunOutcome.Suspended, run.Detail);
+        runtime.Calls.Should().Be(0);
+
+        var gate = approvals.All().Single().Value;
+        gate.Status.Should().Be(ApprovalStatus.Pending);
+        gate.TargetResource.Should().Be("package:a");
+        gate.EligibleApprovers.Should().Contain(WorkItemOrchestrator.AutopilotApproverId);
+
+        orch.Resolve(input.Item.Id.ToString(), "bob", approve: true, comment: null);
+        var resumed = await orch.RunAsync(input with
+        {
+            Plan = new WorkPlan([new WorkPackage("a", "obj", "Dev", requiresApproval: true)], 2),
+        }, CancellationToken.None);
+        resumed.Outcome.Should().Be(RunOutcome.Completed, resumed.Detail);
+        runtime.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Autopilot_grant_resolves_gated_packages_without_a_human()
+    {
+        var (orch, runtime, _, approvals, _, _) = Make(autopilot: new StaticAutopilot(true));
+        var run = await orch.RunAsync(Input(new WorkPackage("a", "obj", "Dev", requiresApproval: true)), CancellationToken.None);
+        run.Outcome.Should().Be(RunOutcome.Completed, run.Detail);
+        runtime.Calls.Should().Be(1);
+
+        var gate = approvals.All().Single().Value;
+        gate.Status.Should().Be(ApprovalStatus.Approved);
+        gate.Decision!.ApproverId.Should().Be(WorkItemOrchestrator.AutopilotApproverId);
+        gate.Decision.Comment.Should().Be(WorkItemOrchestrator.AutopilotAutoComment);
     }
 }
 

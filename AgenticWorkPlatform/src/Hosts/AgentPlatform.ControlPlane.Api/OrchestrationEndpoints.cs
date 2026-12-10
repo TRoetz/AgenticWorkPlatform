@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 
 public sealed record OrchestrationPackageRequest(
-    string Id, string Objective, string AgentProfile, IReadOnlyList<string>? DependsOn = null, bool AcceptSkippedPredecessor = false);
+    string Id, string Objective, string AgentProfile, IReadOnlyList<string>? DependsOn = null, bool AcceptSkippedPredecessor = false, bool RequiresApproval = false);
 
 public sealed record OrchestrationRunRequest(
     IReadOnlyList<OrchestrationPackageRequest>? Packages,
@@ -23,8 +23,10 @@ public sealed record OrchestrationRunRequest(
 
 public sealed record ResolveOrchestrationApprovalRequest(string Decision, long ApprovalVersion, string? Comment);
 
+internal sealed record OrchestrationDefinitionSnapshot(OrchestrationRunRequest Body, IReadOnlyList<string>? RequiredDeliverables);
+
 public sealed record OrchestrationApprovalSummary(
-    string Id, string Type, string ActionType, string TargetResource, string PayloadHash, string PolicyReason,
+    string Id, string Type, string ActionType, string TargetResource, string PayloadHash, string PolicyReason, string RequesterId,
     IReadOnlyCollection<string> EligibleApprovers, DateTimeOffset ExpiresAt, string Status, long Version);
 
 public static class OrchestrationEndpoints
@@ -35,13 +37,17 @@ public static class OrchestrationEndpoints
     private const decimal MaxCost = 100m;
     private const int MaxToolCalls = 100;
 
+    private static readonly JsonSerializerOptions DefinitionJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     public static void Map(RouteGroupBuilder api)
     {
         api.MapPost("/work-items/{id}/orchestrate", RunAsync);
         api.MapGet("/work-items/{id}/orchestration", GetRunAsync);
         api.MapGet("/work-items/{id}/orchestration/deliverables/{name}", GetDeliverableAsync);
         api.MapGet("/work-items/{id}/orchestration/approval", GetApproval);
+        api.MapGet("/approvals/orchestration", ListOrchestrationApprovalsAsync);
         api.MapPost("/work-items/{id}/orchestration/approval/resolve", ResolveApprovalAsync);
+        api.MapPost("/work-items/{id}/orchestration/resume", ResumeAsync);
     }
 
     private static async Task<IResult> RunAsync(
@@ -168,7 +174,8 @@ public static class OrchestrationEndpoints
         var input = new OrchestrationInput(item, plan!, grant,
             new BudgetEnvelope(body.MaxTokens, body.MaxCost, body.MaxToolCalls, maxRetries: 0),
             eligibleApprovers, requiredDeliverables!);
-        var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gateway, artifactStore, clock, journal, approvals);
+        var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gateway, artifactStore, clock, journal, approvals,
+            services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
         return await FinalizeRunAsync(service, runStore, itemId, summary, http, cancellationToken).ConfigureAwait(false);
     }
@@ -349,6 +356,47 @@ public static class OrchestrationEndpoints
             : Results.Ok(ToSummary(approval));
     }
 
+    /// <summary>Every orchestrator gate approval across work items, so the approvals queue shows agent gates alongside platform approvals.</summary>
+    private static async Task<IResult> ListOrchestrationApprovalsAsync(
+        HttpContext http, WorkItemService service, IApprovalStore approvals, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ActionApprover", "PlanApprover", "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var results = new List<object>();
+        foreach (var (instanceId, approval) in approvals.All())
+        {
+            if (!Ulid.TryParse(instanceId, out var itemId))
+            {
+                continue;
+            }
+
+            var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+            if (item is null || !Auth.TryGetTenant(http, item.TenantId, out _))
+            {
+                continue;
+            }
+
+            // A gate whose run already finished is not actionable; only surface pending
+            // gates while their work item still waits on the decision.
+            if (approval.Status == ApprovalStatus.Pending && item.State != WorkItemState.AwaitingActionApproval)
+            {
+                continue;
+            }
+
+            results.Add(new { instanceId, etag = $"\"{item.RowVersion}\"", approval = ToSummary(approval) });
+        }
+
+        return Results.Ok(results);
+    }
+
     private static async Task<IResult> ResolveApprovalAsync(
         string id, ResolveOrchestrationApprovalRequest body, HttpContext http, WorkItemService service,
         IServiceProvider services, IClock clock, CancellationToken cancellationToken)
@@ -359,6 +407,11 @@ public static class OrchestrationEndpoints
         }
 
         if (!Auth.HasRole(http, "ActionApprover"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (string.Equals(actor.Id, WorkItemOrchestrator.AutopilotApproverId, StringComparison.Ordinal))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -403,7 +456,8 @@ public static class OrchestrationEndpoints
             services.GetRequiredService<IArtifactStore>(),
             clock,
             services.GetRequiredService<IDurableJournal>(),
-            services.GetRequiredService<IApprovalStore>());
+            services.GetRequiredService<IApprovalStore>(),
+            services.GetRequiredService<IAutopilotPolicy>());
         var result = orchestrator.Resolve(item.Id.ToString(), actor.Id, approve, body.Comment, body.ApprovalVersion);
         if (!result.IsSuccess)
         {
@@ -419,6 +473,81 @@ public static class OrchestrationEndpoints
 
         http.Response.Headers.ETag = $"\"{resumed.Value!.RowVersion}\"";
         return Results.Ok(new { approval = ToSummary(orchestrator.GetApproval(item.Id.ToString())!), workItem = WorkItemDto.From(resumed.Value!) });
+    }
+
+    /// <summary>Re-drives a suspended run by replaying the journaled orchestration definition; used after an approval decision so agents continue without a second orchestrate call.</summary>
+    private static async Task<IResult> ResumeAsync(
+        string id, HttpContext http, WorkItemService service, IServiceProvider services,
+        OrchestrationExecutionCoordinator coordinator, OrchestrationRunStore runStore,
+        IConfiguration configuration, IClock clock, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "PlanApprover"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Ulid.TryParse(id, out var itemId))
+        {
+            return Results.NotFound();
+        }
+
+        var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+        if (item is null || !Auth.TryGetTenant(http, item.TenantId, out _))
+        {
+            return Results.NotFound();
+        }
+
+        if (item.State is not (WorkItemState.Submitted or WorkItemState.Ready or WorkItemState.Running or WorkItemState.AwaitingActionApproval))
+        {
+            return Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() });
+        }
+
+        var journal = services.GetRequiredService<IDurableJournal>();
+        if (!journal.TryGet(itemId.ToString(), "orchestration:definition", out var definitionJson) || string.IsNullOrWhiteSpace(definitionJson))
+        {
+            return Results.Conflict(new { error = "NoOrchestrationDefinition", detail = "This work item has no journaled orchestration run to resume." });
+        }
+
+        var snapshot = JsonSerializer.Deserialize<OrchestrationDefinitionSnapshot>(definitionJson, DefinitionJsonOptions);
+        if (snapshot?.Body is not { } snapshotBody)
+        {
+            return Results.Conflict(new { error = "InvalidOrchestrationDefinition" });
+        }
+
+        if (!TryBuildPlan(snapshotBody, out var plan, out var requiredDeliverables, out var validation))
+        {
+            return validation ?? Results.Conflict(new { error = "InvalidOrchestrationDefinition" });
+        }
+
+        var runtime = services.GetService<IPlatformAgentRuntime>();
+        if (runtime is null)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "OrchestrationUnavailable",
+                detail: "No IPlatformAgentRuntime has been configured for this host.");
+        }
+
+        using var runLease = coordinator.TryAcquire(itemId.ToString());
+        if (runLease is null)
+        {
+            return Results.Conflict(new { error = "OrchestrationAlreadyRunning" });
+        }
+
+        var grantedScopes = configuration.GetSection("Orchestration:GrantedToolScopes").Get<ToolScope[]>() ?? [];
+        var grant = new CapabilityGrant(item.Id, grantedScopes, ToClassification(item.Classification), clock.UtcNow.AddHours(1));
+        var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
+        var input = new OrchestrationInput(item, plan!, grant,
+            new BudgetEnvelope(snapshot.Body.MaxTokens, snapshot.Body.MaxCost, snapshot.Body.MaxToolCalls, maxRetries: 0),
+            eligibleApprovers, requiredDeliverables!);
+        var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
+            services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>(),
+            services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
+        var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
+        return await FinalizeRunAsync(service, runStore, itemId, summary, http, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<WorkItem?> FindTenantItemAsync(
@@ -464,7 +593,7 @@ public static class OrchestrationEndpoints
         try
         {
             plan = new WorkPlan(request.Packages.Select(p =>
-                new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor)), request.MaxParallelism);
+                new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval)), request.MaxParallelism);
         }
         catch (ArgumentException ex)
         {
@@ -510,7 +639,7 @@ public static class OrchestrationEndpoints
 
     private static OrchestrationApprovalSummary ToSummary(ApprovalRequest approval) =>
         new(approval.Id.ToString(), approval.Type.ToString(), approval.ActionType, approval.TargetResource, approval.PayloadHash,
-            approval.PolicyReason, approval.EligibleApprovers, approval.ExpiresAt, approval.Status.ToString(), approval.RowVersion);
+            approval.PolicyReason, approval.RequesterId, approval.EligibleApprovers, approval.ExpiresAt, approval.Status.ToString(), approval.RowVersion);
 
     private static object RunResponse(WorkItem item, RunSummary summary) => new
     {

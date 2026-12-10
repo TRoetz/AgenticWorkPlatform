@@ -23,11 +23,11 @@ export default function EvidencePage() {
               <tr key={e.id}>
                 <td>{e.type}</td>
                 <td className="mono">{e.sourceRef}</td>
-                <td>{e.mediaType}</td>
-                <td>{e.length.toLocaleString()} B</td>
+                <td>{e.mediaType || '—'}</td>
+                <td>{e.length ? `${e.length.toLocaleString()} B` : '—'}</td>
                 <td>{timeAgo(e.capturedAt)}</td>
                 <td className="mono" title={e.contentHash}>{e.contentHash.slice(0, 10)}…</td>
-                <td><a href={evidenceUrl(e.id)} target="_blank" rel="noreferrer">Download</a></td>
+                <td>{e.length ? <a href={evidenceUrl(e.id)} target="_blank" rel="noreferrer">Download</a> : '—'}</td>
               </tr>
             ))}
           </tbody>

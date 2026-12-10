@@ -1,12 +1,13 @@
 import { Link } from 'react-router-dom';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { getTimeline, listAgents, listApprovals, listProjects, listWorkItems } from '../api/client';
+import { getTimeline, listAgents, listApprovals, listOrchestrationGates, listProjects, listWorkItems } from '../api/client';
 import { Empty, ErrorNote, Panel, StatusBadge, badgeClass, timeAgo } from '../ui';
 
 export default function DashboardPage() {
   const projects = useQuery({ queryKey: ['projects'], queryFn: listProjects });
   const items = useQuery({ queryKey: ['work-items'], queryFn: listWorkItems });
   const approvals = useQuery({ queryKey: ['approvals', 'Pending'], queryFn: () => listApprovals('Pending') });
+  const gates = useQuery({ queryKey: ['orchestration-approvals'], queryFn: listOrchestrationGates });
   const agents = useQuery({ queryKey: ['agents'], queryFn: listAgents });
 
   const recent = (items.data ?? []).slice(0, 6);
@@ -24,7 +25,7 @@ export default function DashboardPage() {
 
   const running = (items.data ?? []).filter(i => i.state === 'Running').length;
   const completed = (items.data ?? []).filter(i => i.state === 'Completed' || i.state === 'Accepted').length;
-  const pending = approvals.data?.length ?? 0;
+  const pending = (approvals.data?.length ?? 0) + (gates.data?.filter(g => g.approval.status === 'Pending').length ?? 0);
 
   if (items.error || projects.error) return <ErrorNote error={items.error ?? projects.error} />;
 

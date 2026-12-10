@@ -98,10 +98,12 @@ public sealed class WorkItemOrchestrator
     private readonly IClock _clock;
     private readonly IDurableJournal _journal;
     private readonly IApprovalStore _approvals;
+    private readonly IAutopilotPolicy? _autopilot;
+    private readonly IEvidenceSink? _evidenceSink;
 
     public WorkItemOrchestrator(
         IPlatformAgentRuntime runtime, ToolGateway.ToolGateway gateway, IArtifactStore store, IClock clock, IDurableJournal journal,
-        IApprovalStore approvals)
+        IApprovalStore approvals, IAutopilotPolicy? autopilot = null, IEvidenceSink? evidenceSink = null)
     {
         _runtime = runtime;
         _gateway = gateway;
@@ -109,6 +111,8 @@ public sealed class WorkItemOrchestrator
         _clock = clock;
         _journal = journal;
         _approvals = approvals;
+        _autopilot = autopilot;
+        _evidenceSink = evidenceSink;
     }
 
     public ApprovalRequest? GetApproval(string instanceId) => _approvals.Find(instanceId);
@@ -141,6 +145,7 @@ public sealed class WorkItemOrchestrator
         {
             return result;
         }
+        _approvals.Save(instanceId, approval);
 
         new DurableContext(instanceId, _journal).RaiseEvent(ApprovalEventName(approval), approve ? "approved" : "rejected");
         return result;
@@ -169,6 +174,30 @@ public sealed class WorkItemOrchestrator
                 // Deterministic order; steps are journaled so replay skips completed agent runs.
                 foreach (var pkg in batch)
                 {
+                    if (pkg.RequiresApproval)
+                    {
+                        // Consequential package: suspend on an approval gate before the agent executes, unless autopilot grants it.
+                        var decision = await ctx.StepAsync($"gate:{pkg.Id}", async () =>
+                        {
+                            var approval = _approvals.Find(ctx.InstanceId);
+                            if (approval is null || approval.Status == ApprovalStatus.Consumed)
+                            {
+                                approval = new ApprovalRequest(Ulid.New(_clock.UtcNow), ApprovalType.ConsequentialAction, input.Item.RequesterId,
+                                    "run_package", $"package:{pkg.Id}", "{}", EligibleApprovers(input), _clock.UtcNow.AddDays(7),
+                                    $"Package {pkg.Id} performs consequential work and requires approval before the agent executes.");
+                                _approvals.Save(ctx.InstanceId, approval);
+                            }
+
+                            TryAutoApprove(ctx, approval);
+                            return ctx.WaitForEvent(ApprovalEventName(approval));
+                        }).ConfigureAwait(false);
+
+                        if (decision != "approved")
+                        {
+                            input.Plan.Report(pkg.Id, WorkPackageState.Failed);
+                            return new RunSummary(RunOutcome.Failed, null, $"{pkg.Id}: {ApprovalRejectedReason}", null);
+                        }
+                    }
                     var result = await ctx.StepAsync($"agent:{pkg.Id}", () => _runtime.RunAsync(
                         new AgentRunRequest(input.Item.Id, pkg.Id, new AgentDefinitionRef(pkg.AgentProfile, "1"), pkg.Objective, [],
                             input.Grant, input.Budget, new CorrelationContext(input.Item.CorrelationId, null),
@@ -207,6 +236,10 @@ public sealed class WorkItemOrchestrator
         }
 
         var manifest = new DeliverableManifest(instanceId, 1, items, claims, evidence);
+        foreach (var record in manifest.Evidence)
+        {
+            _evidenceSink?.Capture(input.Item.TenantId, record);
+        }
         var acceptance = await AcceptancePipeline.Default(input.RequiredDeliverables).RunAsync(manifest, _store, cancellationToken).ConfigureAwait(false);
         return acceptance.Passed
             ? new RunSummary(RunOutcome.Completed, null, "Validated.", manifest)
@@ -231,9 +264,11 @@ public sealed class WorkItemOrchestrator
                     // gets its own pending approval. An approved/rejected one carries this action's
                     // decision and its journal event, so it is reused as-is on replay.
                     approval = new ApprovalRequest(Ulid.New(_clock.UtcNow), ApprovalType.ConsequentialAction, input.Item.RequesterId,
-                        action.ActionType, action.Resource, action.NormalizedArguments, input.ApproverIds, _clock.UtcNow.AddDays(7), action.Rationale);
+                        action.ActionType, action.Resource, action.NormalizedArguments, EligibleApprovers(input), _clock.UtcNow.AddDays(7), action.Rationale);
                     _approvals.Save(ctx.InstanceId, approval);
                 }
+
+                TryAutoApprove(ctx, approval);
 
                 if (ctx.WaitForEvent(ApprovalEventName(approval)) != "approved")
                 {
@@ -269,6 +304,32 @@ public sealed class WorkItemOrchestrator
     }
 
     private const string ApprovalRejectedReason = "ApprovalRejected";
+
+    /// <summary>Reserved approver identity used by the autopilot grant; resolve endpoints reject it from human callers.</summary>
+    public const string AutopilotApproverId = "autopilot";
+
+    public const string AutopilotAutoComment = "Auto-approved by the autopilot grant.";
+
+    /// <summary>The reserved autopilot identity is always an eligible approver; whether it may decide is governed by the policy flag.</summary>
+    private static IReadOnlyList<string> EligibleApprovers(OrchestrationInput input) =>
+        [.. input.ApproverIds, AutopilotApproverId];
+
+    /// <summary>Resolves a pending approval under the reserved autopilot identity when the grant is on, and journals the decision event.</summary>
+    private void TryAutoApprove(DurableContext ctx, ApprovalRequest approval)
+    {
+        if (_autopilot?.Enabled != true || approval.Status != ApprovalStatus.Pending)
+        {
+            return;
+        }
+
+        var resolved = approval.Resolve(AutopilotApproverId, ApprovalStatus.Approved, AutopilotAutoComment,
+            approval.RowVersion, _clock.UtcNow, DefaultPolicyDecisionPoint.Version);
+        if (resolved.IsSuccess)
+        {
+            _approvals.Save(ctx.InstanceId, approval);
+            ctx.RaiseEvent(ApprovalEventName(approval), "approved");
+        }
+    }
 
     private static string ApprovalEventName(ApprovalRequest approval) => $"approval:{approval.Id}";
 

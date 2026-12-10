@@ -58,6 +58,7 @@ export interface ProjectPackage {
   agentProfile: string;
   dependsOn?: string[];
   acceptSkippedPredecessor?: boolean;
+  requiresApproval?: boolean;
 }
 
 export interface ProjectPlanTemplate {
@@ -174,6 +175,7 @@ export interface ApprovalSummary {
   targetResource: string;
   payloadHash: string;
   policyReason?: string | null;
+  requesterId?: string;
   eligibleApprovers: string[];
   expiresAt: string;
   status: string;
@@ -198,6 +200,30 @@ export async function resolveApproval(
     headers,
     body: JSON.stringify({ decision, approvalVersion, comment }),
   });
+}
+
+/* Orchestrator gates: approvals raised by agent runs while a work item is suspended */
+export interface OrchestrationGate {
+  instanceId: string;
+  etag: string;
+  approval: ApprovalSummary;
+}
+
+export async function resumeOrchestration(instanceId: string): Promise<any> {
+  return request(`/work-items/${instanceId}/orchestration/resume`, { method: 'POST' });
+}
+
+export async function listOrchestrationGates(): Promise<OrchestrationGate[]> {
+  return request('/approvals/orchestration');
+}
+
+/* Autopilot grant: auto-resolves gated actions under the reserved autopilot identity */
+export async function getAutopilot(): Promise<{ enabled: boolean }> {
+  return request('/autopilot');
+}
+
+export async function setAutopilot(enabled: boolean): Promise<{ enabled: boolean }> {
+  return request('/autopilot', { method: 'PUT', body: JSON.stringify({ enabled }) });
 }
 
 export function deliverableUrl(itemId: string, name: string): string {

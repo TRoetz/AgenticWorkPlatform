@@ -28,7 +28,18 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 /// <summary>Factory whose runtime proposes a gated action and whose gateway accepts the tool call.</summary>
 internal sealed class ScriptedApiFactory : WebApplicationFactory<Program>
 {
-    public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "awp-tests", Guid.NewGuid().ToString("N"));
+    public string DataDirectory { get; }
+
+    public ScriptedApiFactory()
+        : this(Path.Combine(Path.GetTempPath(), "awp-tests", Guid.NewGuid().ToString("N")))
+    {
+    }
+
+    public ScriptedApiFactory(string dataDirectory)
+    {
+        DataDirectory = dataDirectory;
+        Directory.CreateDirectory(dataDirectory);
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder) =>
         builder.UseSetting("Auth:DevHeaders", "true")
@@ -36,6 +47,9 @@ internal sealed class ScriptedApiFactory : WebApplicationFactory<Program>
             .UseSetting("Orchestration:GrantedToolScopes:0:ToolName", "create_pr")
             .UseSetting("Orchestration:GrantedToolScopes:0:ResourcePrefix", "")
             .UseSetting("Platform:DataDirectory", DataDirectory)
+            .UseSetting("Persistence:Provider", "Sqlite")
+            .UseSetting("Persistence:EnsureCreated", "true")
+            .UseSetting("ConnectionStrings:Platform", $"Data Source={Path.Combine(DataDirectory, "platform.db")}")
             .ConfigureTestServices(services =>
             {
                 services.AddSingleton<IPlatformAgentRuntime>(new FakeAgentRuntime(r => FakeAgentRuntime.DefaultResult(r) with
@@ -440,6 +454,54 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         var done = await resumed.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         done.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
         done.GetProperty("run").GetProperty("outcome").GetString().Should().Be("completed");
+    }
+
+    [Fact]
+    public async Task Approval_decision_persists_across_restarts()
+    {
+        var dataDirectory = Path.Combine(Path.GetTempPath(), "awp-tests", Guid.NewGuid().ToString("N"));
+        string id;
+        await using (var factory = new ScriptedApiFactory(dataDirectory))
+        {
+            var alice = factory.CreateClient();
+            alice.DefaultRequestHeaders.Add("X-Actor-Id", "alice");
+            var bob = factory.CreateClient();
+            bob.DefaultRequestHeaders.Add("X-Actor-Id", "bob");
+
+            var created = await (await alice.PostAsJsonAsync("/api/v1/work-items", Body()))
+                .Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+            id = created.GetProperty("id").GetString()!;
+            var submit = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/submit");
+            submit.Headers.Add("If-Match", "\"0\"");
+            (await alice.SendAsync(submit)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var run = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestrate")
+            {
+                Content = JsonContent.Create(new
+                {
+                    packages = new[] { new { id = "research", objective = "Assess", agentProfile = "research-agent" } },
+                }),
+            };
+            run.Headers.Add("If-Match", "\"1\"");
+            var response = await bob.SendAsync(run);
+            response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+
+            var resolve = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestration/approval/resolve")
+            {
+                Content = JsonContent.Create(new { decision = "Approved", approvalVersion = 0 }),
+            };
+            resolve.Headers.Add("If-Match", response.Headers.ETag!.Tag);
+            (await bob.SendAsync(resolve)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        await using var restarted = new ScriptedApiFactory(dataDirectory);
+        var viewer = restarted.CreateClient();
+        viewer.DefaultRequestHeaders.Add("X-Actor-Id", "bob");
+        var gates = await viewer.GetAsync("/api/v1/approvals/orchestration");
+        gates.StatusCode.Should().Be(HttpStatusCode.OK);
+        var list = await gates.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var gate = list.EnumerateArray().Single(g => g.GetProperty("instanceId").GetString() == id);
+        gate.GetProperty("approval").GetProperty("status").GetString().Should().Be("Approved");
     }
 
     [Fact]
