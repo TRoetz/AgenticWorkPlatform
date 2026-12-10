@@ -22,7 +22,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
     public async Task<string> CreateProject(CreateProjectArgs args)
     {
         using var scope = services.CreateScope();
-        var http = RequireHttpContext();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
         if (!Auth.HasRole(http, "ProjectManager"))
         {
@@ -52,7 +52,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
     public async Task<string> UpdateProject(UpdateProjectArgs args)
     {
         using var scope = services.CreateScope();
-        var http = RequireHttpContext();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
         if (!Auth.HasRole(http, "ProjectManager"))
         {
@@ -91,7 +91,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
     public async Task<string> ListProjects(string? tenantId = null)
     {
         using var scope = services.CreateScope();
-        var http = RequireHttpContext();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
         if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
         {
@@ -113,7 +113,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
     public async Task<string> GetProject(string projectId)
     {
         using var scope = services.CreateScope();
-        var http = RequireHttpContext();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
         if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
         {
@@ -136,7 +136,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
     public async Task<string> OrchestrateProject(string projectId)
     {
         using var scope = services.CreateScope();
-        var http = RequireHttpContext();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
 
         try
@@ -172,7 +172,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
     public async Task<string> GetRunStatus(string workItemId)
     {
         using var scope = services.CreateScope();
-        var http = RequireHttpContext();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
 
         if (!Ulid.TryParse(workItemId, out var uid))
@@ -199,7 +199,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
               }, Json);
     }
 
-    private HttpContext RequireHttpContext() =>
+    private HttpContext RequireIncoming() =>
         httpContextAccessor.HttpContext ?? throw new InvalidOperationException("No HTTP context is available for this MCP invocation.");
 
     private static string RequireTenant(HttpContext http, string requestedTenant) =>
