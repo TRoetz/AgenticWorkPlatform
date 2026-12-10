@@ -8,6 +8,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://localhost:5080',
       '/mcp': 'http://localhost:5080',
+      '/stepflow': 'http://localhost:5080',
     },
   },
   build: {

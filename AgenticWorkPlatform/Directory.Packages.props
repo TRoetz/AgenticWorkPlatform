@@ -22,6 +22,8 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.16" />
     <!-- ADR-0005: Entra JWT bearer. -->
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <!-- CVE-2026-128145 / GHSA-jhxf-6qff-p2jg: Microsoft.Bcl.Cryptography transitive via Microsoft.IdentityModel.Tokens 8.19.2 (JwtBearer); pinned to patched version. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <!-- ADR-0006: OpenTelemetry. -->
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />

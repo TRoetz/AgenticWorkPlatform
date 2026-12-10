@@ -71,6 +71,7 @@ else
 builder.Services.AddScoped<WorkItemService>();
 builder.Services.AddScoped<ProjectService>();
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddHttpClient("stepflow");
 
 // MCP server (streamable HTTP at /mcp) exposing the project tools in McpTools/ProjectTools.cs.
 builder.Services.AddMcpServer()
@@ -320,6 +321,7 @@ PlatformEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);
 ProjectEndpoints.Map(api);
+StepFlowProxyEndpoints.Map(app);
 await app.RunAsync();
 
 static string Etag(WorkItem item) => $"\"{item.RowVersion}\"";

@@ -1,393 +1,152 @@
 import { useState } from 'react';
-import { BrowserRouter, Routes, Route, Link, useParams, useNavigate } from 'react-router-dom';
+import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { listProjects, getProject, createProject, updateProject, orchestrateProject, getWorkItem, getTimeline, getRunStatus, getApproval, resolveApproval, getProjectDashboard, deliverableUrl, type ProjectDto, type WorkItemDto, type RunStatus } from './api/client';
+import { listProjects } from './api/client';
+import AgentsPage from './pages/Agents';
+import ApprovalsPage from './pages/Approvals';
+import DashboardPage from './pages/Dashboard';
+import EvidencePage from './pages/Evidence';
+import ProjectDetailPage from './pages/ProjectDetail';
+import ProjectsPage from './pages/Projects';
+import WorkItemPage from './pages/WorkItem';
+import WorkflowsPage from './pages/Workflows';
 import './App.css';
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 2000, refetchInterval: 2000 } },
+  defaultOptions: { queries: { staleTime: 2000, refetchInterval: 2000, retry: 1 } },
 });
 
-function IdentityBar() {
+const ICONS: Record<string, string> = {
+  dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  folder: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z',
+  agents: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
+  approvals: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z M9 12l2 2 4-4',
+  evidence: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8',
+  workflows: 'M3 3h6v6H3z M15 15h6v6h-6z M9 6h6a3 3 0 0 1 3 3v6',
+};
+
+function Icon({ name }: { name: string }) {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+function Sidebar() {
+  const { data: projects } = useQuery({ queryKey: ['projects'], queryFn: listProjects });
+  return (
+    <aside className="sidebar">
+      <div className="brand">
+        <div className="brand-logo">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 2l8 4.5v9L12 20l-8-4.5v-9z M12 11l8-4.5 M12 11v9 M12 11L4 6.5" />
+          </svg>
+        </div>
+        <div>
+          <div className="brand-name">Agent Work Platform</div>
+          <div className="brand-sub">governed agent operations</div>
+        </div>
+      </div>
+      <nav className="nav">
+        <NavLink to="/" end><Icon name="dashboard" /> Dashboard</NavLink>
+        <NavLink to="/projects"><Icon name="folder" /> Projects</NavLink>
+        <NavLink to="/agents"><Icon name="agents" /> Agents</NavLink>
+        <NavLink to="/approvals"><Icon name="approvals" /> Approvals</NavLink>
+        <NavLink to="/evidence"><Icon name="evidence" /> Evidence</NavLink>
+        <NavLink to="/workflows"><Icon name="workflows" /> Workflows</NavLink>
+      </nav>
+      <div className="sidebar-section">
+        <h4>Projects {projects?.length ? <span className="count">{projects.length}</span> : null}</h4>
+        {projects?.map(p => (
+          <NavLink key={p.id} to={`/projects/${p.id}`} className="project-link" title={p.description}>
+            {p.name}
+          </NavLink>
+        ))}
+        {!projects?.length && <div className="sidebar-empty">No projects yet.</div>}
+      </div>
+      <IdentityFooter />
+    </aside>
+  );
+}
+
+function IdentityFooter() {
   const [actorId, setActorId] = useState(localStorage.getItem('awp.actorId') || 'portal-user');
   const [tenantId, setTenantId] = useState(localStorage.getItem('awp.tenantId') || 'default');
-
   const save = () => {
     localStorage.setItem('awp.actorId', actorId);
     localStorage.setItem('awp.tenantId', tenantId);
     window.location.reload();
   };
-
   return (
-    <div className="identity-bar">
-      <label>
-        Actor ID: <input value={actorId} onChange={e => setActorId(e.target.value)} />
-      </label>
-      <label>
-        Tenant ID: <input value={tenantId} onChange={e => setTenantId(e.target.value)} />
-      </label>
-      <button onClick={save}>Save</button>
-      <span className="hint">Dev headers only work when Auth:DevHeaders is enabled.</span>
+    <div className="sidebar-footer">
+      <div className="identity-row">
+        <label htmlFor="actor-id">Actor</label>
+        <input id="actor-id" value={actorId} onChange={e => setActorId(e.target.value)} />
+      </div>
+      <div className="identity-row">
+        <label htmlFor="tenant-id">Tenant</label>
+        <input id="tenant-id" value={tenantId} onChange={e => setTenantId(e.target.value)} />
+      </div>
+      <button className="btn btn-sm" onClick={save}>Save identity</button>
     </div>
   );
 }
 
-function ProjectsPage() {
-  const { data: projects, isLoading, error } = useQuery({ queryKey: ['projects'], queryFn: listProjects });
-  const [showForm, setShowForm] = useState(false);
+const TITLES: Array<[RegExp, string]> = [
+  [/^\/$/, 'Dashboard'],
+  [/^\/projects\/[^/]+$/, 'Project'],
+  [/^\/projects/, 'Projects'],
+  [/^\/work-items\//, 'Work item'],
+  [/^\/agents/, 'Agents'],
+  [/^\/approvals/, 'Approvals'],
+  [/^\/evidence/, 'Evidence'],
+  [/^\/workflows/, 'Workflows'],
+];
 
-  if (isLoading) return <div>Loading...</div>;
-  if (error) return <div>Error: {(error as Error).message}</div>;
-
+function TopBar() {
+  const { pathname } = useLocation();
+  const title = TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'Agent Work Platform';
+  const actor = localStorage.getItem('awp.actorId') || 'portal-user';
   return (
-    <div>
-      <h1>Projects</h1>
-      <button onClick={() => setShowForm(true)}>New Project</button>
-      {showForm && <ProjectForm onClose={() => setShowForm(false)} />}
-      <table>
-        <thead>
-          <tr><th>Name</th><th>Description</th><th>Agents</th><th>Created</th></tr>
-        </thead>
-        <tbody>
-          {projects?.map((p: ProjectDto) => (
-            <tr key={p.id} onClick={() => window.location.href = `/projects/${p.id}`} style={{ cursor: 'pointer' }}>
-              <td>{p.name}</td>
-              <td>{p.description}</td>
-              <td>{p.agents.length}</td>
-              <td>{new Date(p.createdAt).toLocaleDateString()}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <header className="topbar">
+      <h1>{title}</h1>
+      <div className="topbar-right">
+        <span className="chip" title="Actor identity sent with API calls">actor: {actor}</span>
+      </div>
+    </header>
   );
 }
 
-function ProjectForm({ onClose }: { onClose: () => void }) {
-  const navigate = useNavigate();
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [agents, setAgents] = useState([{ profileName: 'planner', version: '1.0', systemPrompt: '' }]);
-  const [packages, setPackages] = useState([{ id: 'pkg1', objective: '', agentProfile: 'planner' }]);
-
-  const submit = async () => {
-    try {
-      const project = await createProject({
-        tenantId: localStorage.getItem('awp.tenantId') || 'default',
-        name,
-        description,
-        agents,
-        plan: { packages, maxParallelism: 1 },
-        maxTokens: 10000,
-        maxCost: 2,
-        maxToolCalls: 0,
-        acceptanceCriteria: ['All deliverables produced'],
-      });
-      onClose();
-      navigate(`/projects/${project.id}`);
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  };
-
+function Shell() {
   return (
-    <div className="modal">
-      <h2>New Project</h2>
-      <label>Name: <input value={name} onChange={e => setName(e.target.value)} /></label>
-      <label>Description: <textarea value={description} onChange={e => setDescription(e.target.value)} /></label>
-      <h3>Agents</h3>
-      {agents.map((a, i) => (
-        <div key={i}>
-          <input placeholder="Profile" value={a.profileName} onChange={e => { const n = [...agents]; n[i].profileName = e.target.value; setAgents(n); }} />
-          <input placeholder="Version" value={a.version} onChange={e => { const n = [...agents]; n[i].version = e.target.value; setAgents(n); }} />
-          <textarea placeholder="System prompt" value={a.systemPrompt} onChange={e => { const n = [...agents]; n[i].systemPrompt = e.target.value; setAgents(n); }} />
-        </div>
-      ))}
-      <button onClick={() => setAgents([...agents, { profileName: '', version: '1.0', systemPrompt: '' }])}>Add Agent</button>
-      <h3>Packages</h3>
-      {packages.map((p, i) => (
-        <div key={i}>
-          <input placeholder="ID" value={p.id} onChange={e => { const n = [...packages]; n[i].id = e.target.value; setPackages(n); }} />
-          <input placeholder="Objective" value={p.objective} onChange={e => { const n = [...packages]; n[i].objective = e.target.value; setPackages(n); }} />
-          <select value={p.agentProfile} onChange={e => { const n = [...packages]; n[i].agentProfile = e.target.value; setPackages(n); }}>
-            {agents.map(a => <option key={a.profileName} value={a.profileName}>{a.profileName}</option>)}
-          </select>
-        </div>
-      ))}
-      <button onClick={() => setPackages([...packages, { id: `pkg${packages.length + 1}`, objective: '', agentProfile: agents[0]?.profileName || '' }])}>Add Package</button>
-      <div>
-        <button onClick={submit}>Create</button>
-        <button onClick={onClose}>Cancel</button>
+    <div className="shell">
+      <Sidebar />
+      <div className="main">
+        <TopBar />
+        <main className="content">
+          <Routes>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/projects" element={<ProjectsPage />} />
+            <Route path="/projects/:id" element={<ProjectDetailPage />} />
+            <Route path="/work-items/:id" element={<WorkItemPage />} />
+            <Route path="/agents" element={<AgentsPage />} />
+            <Route path="/approvals" element={<ApprovalsPage />} />
+            <Route path="/evidence" element={<EvidencePage />} />
+            <Route path="/workflows" element={<WorkflowsPage />} />
+          </Routes>
+        </main>
       </div>
     </div>
   );
 }
 
-function ProjectDetailPage() {
-  const { id } = useParams<{ id: string }>();
-  const { data: project, isLoading, error, refetch } = useQuery({
-    queryKey: ['project', id],
-    queryFn: () => getProject(id!),
-    enabled: !!id,
-  });
-
-  const [editing, setEditing] = useState(false);
-  const [runResult, setRunResult] = useState<{ workItem: WorkItemDto; run: RunStatus } | null>(null);
-
-  if (isLoading) return <div>Loading...</div>;
-  if (error) return <div>Error: {(error as Error).message}</div>;
-  if (!project) return <div>Project not found</div>;
-
-  const handleRun = async () => {
-    try {
-      const result = await orchestrateProject(project.id);
-      setRunResult(result);
-      // Store the run request for resume fidelity
-      localStorage.setItem(`awp.runRequests.${result.workItem.id}`, JSON.stringify({
-        packages: project.plan.packages,
-        maxParallelism: project.plan.maxParallelism,
-        maxTokens: project.maxTokens,
-        maxCost: project.maxCost,
-        maxToolCalls: project.maxToolCalls,
-        requiredDeliverables: project.plan.requiredDeliverables,
-      }));
-      refetch();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  };
-
-  return (
-    <div>
-      <Link to="/projects">← Back to Projects</Link>
-      <p>{project.description}</p>
-      <button onClick={() => setEditing(!editing)}>{editing ? 'View' : 'Edit'}</button>
-      <button onClick={handleRun}>Run</button>
-      {runResult && (
-        <div className="run-result">
-          <h3>Run Started</h3>
-          <p>Work Item: <Link to={`/work-items/${runResult.workItem.id}`}>{runResult.workItem.id}</Link></p>
-          <p>State: {runResult.workItem.state}</p>
-          <p>Outcome: {runResult.run.outcome || 'Running'}</p>
-        </div>
-      )}
-      {editing ? (
-        <ProjectEditForm project={project} onSaved={() => { setEditing(false); refetch(); }} />
-      ) : (
-        <ProjectView project={project} />
-      )}
-      <RunHistory projectId={project.id} />
-    </div>
-  );
-}
-
-function ProjectView({ project }: { project: ProjectDto }) {
-  return (
-    <div>
-      <h2>Configuration</h2>
-      <h3>Agents ({project.agents.length})</h3>
-      <ul>
-        {project.agents.map(a => (
-          <li key={a.profileName}>
-            <strong>{a.profileName}</strong> v{a.version}
-            {a.systemPrompt && <div className="prompt">{a.systemPrompt}</div>}
-          </li>
-        ))}
-      </ul>
-      <h3>Packages ({project.plan.packages.length})</h3>
-      <table>
-        <thead><tr><th>ID</th><th>Objective</th><th>Agent</th><th>Depends On</th></tr></thead>
-        <tbody>
-          {project.plan.packages.map(p => (
-            <tr key={p.id}>
-              <td>{p.id}</td>
-              <td>{p.objective}</td>
-              <td>{p.agentProfile}</td>
-              <td>{p.dependsOn?.join(', ') || '-'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <h3>Budget</h3>
-      <p>Tokens: {project.maxTokens.toLocaleString()} | Cost: ${project.maxCost} | Tool Calls: {project.maxToolCalls}</p>
-      <h3>Acceptance Criteria</h3>
-      <ul>{project.acceptanceCriteria.map((c, i) => <li key={i}>{c}</li>)}</ul>
-    </div>
-  );
-}
-
-function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: () => void }) {
-  const [name, setName] = useState(project.name);
-  const [description, setDescription] = useState(project.description);
-  const [agents, setAgents] = useState(project.agents);
-  const [packages, setPackages] = useState(project.plan.packages);
-
-  const save = async () => {
-    try {
-      await updateProject(project.id, {
-        tenantId: project.tenantId,
-        name,
-        description,
-        agents,
-        plan: { packages, maxParallelism: project.plan.maxParallelism },
-        maxTokens: project.maxTokens,
-        maxCost: project.maxCost,
-        maxToolCalls: project.maxToolCalls,
-        acceptanceCriteria: project.acceptanceCriteria,
-      }, project.version);
-      onSaved();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  };
-
-  return (
-    <div>
-      <label>Name: <input value={name} onChange={e => setName(e.target.value)} /></label>
-      <label>Description: <textarea value={description} onChange={e => setDescription(e.target.value)} /></label>
-      <h3>Agents</h3>
-      {agents.map((a, i) => (
-        <div key={i}>
-          <input value={a.profileName} onChange={e => { const n = [...agents]; n[i] = { ...n[i], profileName: e.target.value }; setAgents(n); }} />
-          <input value={a.version} onChange={e => { const n = [...agents]; n[i] = { ...n[i], version: e.target.value }; setAgents(n); }} />
-          <textarea value={a.systemPrompt || ''} onChange={e => { const n = [...agents]; n[i] = { ...n[i], systemPrompt: e.target.value }; setAgents(n); }} />
-        </div>
-      ))}
-      <h3>Packages</h3>
-      {packages.map((p, i) => (
-        <div key={i}>
-          <input value={p.id} onChange={e => { const n = [...packages]; n[i] = { ...n[i], id: e.target.value }; setPackages(n); }} />
-          <input value={p.objective} onChange={e => { const n = [...packages]; n[i] = { ...n[i], objective: e.target.value }; setPackages(n); }} />
-          <select value={p.agentProfile} onChange={e => { const n = [...packages]; n[i] = { ...n[i], agentProfile: e.target.value }; setPackages(n); }}>
-            {agents.map(a => <option key={a.profileName} value={a.profileName}>{a.profileName}</option>)}
-          </select>
-        </div>
-      ))}
-      <button onClick={save}>Save</button>
-    </div>
-  );
-}
-
-function RunHistory({ projectId }: { projectId: string }) {
-  const { data: dashboard } = useQuery({
-    queryKey: ['dashboard', projectId],
-    queryFn: () => getProjectDashboard(projectId),
-  });
-
-  if (!dashboard?.workItems?.length) return null;
-
-  return (
-    <div>
-      <h2>Run History</h2>
-      <table>
-        <thead><tr><th>Title</th><th>State</th><th>Version</th></tr></thead>
-        <tbody>
-          {dashboard.workItems.map((item: WorkItemDto) => (
-            <tr key={item.id}>
-              <td><Link to={`/work-items/${item.id}`}>{item.title}</Link></td>
-              <td><span className={`badge badge-${item.state.toLowerCase()}`}>{item.state}</span></td>
-              <td>{item.version}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function WorkItemDetailPage() {
-  const { id } = useParams<{ id: string }>();
-  const { data: item, isLoading } = useQuery({ queryKey: ['workitem', id], queryFn: () => getWorkItem(id!), enabled: !!id });
-  const { data: timeline } = useQuery({ queryKey: ['timeline', id], queryFn: () => getTimeline(id!), enabled: !!id });
-  const { data: runStatus } = useQuery({ queryKey: ['runstatus', id], queryFn: () => getRunStatus(id!), enabled: !!id });
-  const { data: approval } = useQuery({
-    queryKey: ['approval', id],
-    queryFn: () => getApproval(id!),
-    enabled: !!id && item?.state === 'AwaitingActionApproval',
-  });
-
-  if (isLoading) return <div>Loading...</div>;
-  if (!item) return <div>Work item not found</div>;
-
-  const handleApproval = async (decision: 'Approved' | 'Rejected') => {
-    if (!approval) return;
-    try {
-      await resolveApproval(id!, decision, approval.version, undefined, `"${item.version}"`);
-      alert(`Approval ${decision.toLowerCase()}`);
-      window.location.reload();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  };
-
-  return (
-    <div>
-      <Link to="/projects">← Back</Link>
-      <h1>{item.title}</h1>
-      <p>State: <span className={`badge badge-${item.state.toLowerCase()}`}>{item.state}</span></p>
-      <p>Version: {item.version}</p>
-
-      {runStatus && (
-        <div>
-          <h2>Run Status</h2>
-          <p>Outcome: {runStatus.outcome || 'Running'}</p>
-          {runStatus.detail && <p>{runStatus.detail}</p>}
-        </div>
-      )}
-
-      {item.state === 'AwaitingActionApproval' && approval && (
-        <div className="approval-panel">
-          <h2>Pending Approval</h2>
-          <p>Action: {approval.actionType}</p>
-          <button onClick={() => handleApproval('Approved')}>Approve</button>
-          <button onClick={() => handleApproval('Rejected')}>Reject</button>
-        </div>
-      )}
-
-      {timeline && timeline.length > 0 && (
-        <div>
-          <h2>Timeline</h2>
-          <ul>
-            {timeline.map((e) => (
-              <li key={`${e.at}-${e.trigger}`}>{new Date(e.at).toLocaleString()} — {e.from} → {e.to} ({e.actorId}){e.reason ? `: ${e.reason}` : ''}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {runStatus?.outcome === 'Completed' && (
-        <div>
-          <h2>Deliverables</h2>
-          <ul>
-            {['planner.json', 'developer.json'].map(name => (
-              <li key={name}><a href={deliverableUrl(id!, name)} target="_blank">{name}</a></li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function App() {
+export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <div className="app">
-          <IdentityBar />
-          <nav>
-            <Link to="/projects">Projects</Link>
-          </nav>
-          <Routes>
-            <Route path="/" element={<ProjectsPage />} />
-            <Route path="/projects" element={<ProjectsPage />} />
-            <Route path="/projects/:id" element={<ProjectDetailPage />} />
-            <Route path="/work-items/:id" element={<WorkItemDetailPage />} />
-          </Routes>
-        </div>
+        <Shell />
       </BrowserRouter>
     </QueryClientProvider>
   );
 }
-
-export default App;

@@ -89,11 +89,21 @@ export interface WorkItemDto {
   correlationId: string;
 }
 
+export interface RunManifestItem {
+  name: string;
+  mediaType: string;
+}
+
 export interface RunStatus {
-  state: string;
   outcome?: string;
   waitingFor?: string;
   detail?: string;
+  manifest?: { items: RunManifestItem[] };
+}
+
+export interface OrchestrationStatus {
+  workItem: WorkItemDto;
+  run: RunStatus;
 }
 
 export interface ProjectDashboard {
@@ -127,7 +137,7 @@ export async function updateProject(id: string, body: Omit<ProjectDto, 'id' | 'c
   });
 }
 
-export async function orchestrateProject(id: string): Promise<{ workItem: WorkItemDto; run: RunStatus }> {
+export async function orchestrateProject(id: string): Promise<OrchestrationStatus> {
   return request(`/projects/${id}/orchestrate`, { method: 'POST' });
 }
 
@@ -149,8 +159,12 @@ export async function getTimeline(id: string): Promise<TimelineEntry[]> {
   return request(`/work-items/${id}/timeline`);
 }
 
-export async function getRunStatus(id: string): Promise<RunStatus> {
+export async function getRunStatus(id: string): Promise<OrchestrationStatus> {
   return request(`/work-items/${id}/orchestration`);
+}
+
+export async function acceptWorkItem(id: string, version: number): Promise<void> {
+  await request(`/work-items/${id}/accept`, { method: 'POST', headers: { 'If-Match': `"${version}"` } });
 }
 
 export interface ApprovalSummary {
@@ -188,4 +202,144 @@ export async function resolveApproval(
 
 export function deliverableUrl(itemId: string, name: string): string {
   return `${BASE}/work-items/${itemId}/orchestration/deliverables/${encodeURIComponent(name)}`;
+}
+
+/* Work items across the tenant */
+export async function listWorkItems(): Promise<WorkItemDto[]> {
+  return request('/work-items');
+}
+
+/* Platform agent catalog */
+export interface AgentCatalogEntry {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  owner: string;
+  status: string;
+  updatedAt: string;
+}
+
+export async function listAgents(): Promise<AgentCatalogEntry[]> {
+  return request('/agents');
+}
+
+export async function setAgentStatus(id: string, status: string): Promise<void> {
+  await request(`/agents/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+}
+
+/* Platform approvals */
+export interface PlatformApproval {
+  id: string;
+  type: string;
+  requesterId: string;
+  actionType: string;
+  targetResource: string;
+  payloadHash: string;
+  eligibleApprovers: string[];
+  expiresAt: string;
+  status: string;
+  decision?: string | null;
+  version: number;
+}
+
+export async function listApprovals(status?: string): Promise<PlatformApproval[]> {
+  return request(`/approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`);
+}
+
+export async function resolvePlatformApproval(
+  id: string,
+  decision: 'Approved' | 'Rejected',
+  version: number,
+  comment?: string
+): Promise<void> {
+  await request(`/approvals/${id}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ decision, comment, version }),
+  });
+}
+
+/* Evidence records */
+export interface EvidenceSummary {
+  id: string;
+  type: string;
+  sourceRef: string;
+  contentHash: string;
+  locator?: string | null;
+  capturedAt: string;
+  mediaType: string;
+  artifactUri: string;
+  length: number;
+}
+
+export async function listEvidence(): Promise<EvidenceSummary[]> {
+  return request('/evidence');
+}
+
+export function evidenceUrl(id: string): string {
+  return `${BASE}/evidence/${id}/content`;
+}
+
+/* StepFlow workflow engine, reached same-origin through the control-plane proxy (/stepflow/**) */
+export interface StepFlowSummary {
+  id: string;
+  name: string;
+  description?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StepFlowExecution {
+  executionId: string;
+  stateMachineName: string;
+  status: string;
+  currentState?: string | null;
+  startedAt: string;
+  checkpointedAt: string;
+}
+
+const SF_BASE = '/stepflow';
+
+async function sfRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const request: RequestInit | undefined = init?.body
+    ? { ...init, headers: { 'Content-Type': 'application/json', ...(init.headers as Record<string, string> | undefined) } }
+    : init;
+  const res = await fetch(`${SF_BASE}${path}`, request);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = body.error || body.title || detail;
+    } catch {
+      /* keep status text */
+    }
+    throw new Error(detail);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+
+export async function listFlows(): Promise<StepFlowSummary[]> {
+  return sfRequest('/api/flows');
+}
+
+export async function getFlowDefinition(id: string): Promise<unknown> {
+  return sfRequest(`/api/flows/${encodeURIComponent(id)}/definition`);
+}
+
+export async function getFlowMermaid(id: string): Promise<string> {
+  const result = await sfRequest<{ mermaid: string }>(`/api/flows/${encodeURIComponent(id)}/mermaid`);
+  return result.mermaid;
+}
+
+export async function executeFlow(id: string): Promise<{ executionId: string; status: string }> {
+  return sfRequest(`/api/flows/execute/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({}) });
+}
+
+export async function listFlowExecutions(): Promise<StepFlowExecution[]> {
+  return sfRequest('/api/flows/executions');
+}
+
+export async function stopFlowExecution(executionId: string): Promise<void> {
+  await sfRequest(`/api/flows/executions/${encodeURIComponent(executionId)}/stop`, { method: 'POST' });
 }
