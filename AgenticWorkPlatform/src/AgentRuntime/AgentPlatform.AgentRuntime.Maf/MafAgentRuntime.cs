@@ -41,11 +41,15 @@ public sealed class MafAgentRuntime : IPlatformAgentRuntime
     public async Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var agent = new ChatClientAgent(_chat, $"{_instructions(request.Agent)}\n{EnvelopeInstructions}", request.Agent.Name);
+        var agent = new ChatClientAgent(_chat, $"{ComposeInstructions(request, _instructions)}\n{EnvelopeInstructions}", request.Agent.Name);
         var response = await agent.RunAsync(request.Objective, cancellationToken: cancellationToken).ConfigureAwait(false);
         var usage = new AgentUsage(_model, response.Usage?.InputTokenCount ?? 0, response.Usage?.OutputTokenCount ?? 0, 0, 0m, "NZD");
         return Parse(response.Text, usage);
     }
+
+    /// <summary>A per-request system prompt (from project configuration) wins over the configured role instructions.</summary>
+    internal static string ComposeInstructions(AgentRunRequest request, Func<AgentDefinitionRef, string>? configured = null) =>
+        !string.IsNullOrWhiteSpace(request.SystemPrompt) ? request.SystemPrompt : (configured ?? (_ => string.Empty))(request.Agent);
 
     internal static AgentRunResult Parse(string text, AgentUsage usage)
     {

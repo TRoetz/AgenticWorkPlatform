@@ -78,4 +78,57 @@ public sealed class EfRepositoryTests : IAsyncLifetime, IDisposable
         (await a.SubmitAsync(id, 0, human, CancellationToken.None)).IsSuccess.Should().BeTrue();
         (await b.SubmitAsync(id, 0, human, CancellationToken.None)).Error!.Code.Should().Be("ConcurrencyConflict");
     }
+
+    private static ProjectDraft ProjectDraft(string name = "Portal rebuild") => new(
+        "t1", name, "Rebuild the customer portal.",
+        [new ProjectAgentConfig("planner", "1.0", "You are the planner."), new ProjectAgentConfig("developer", "2.0", null)],
+        new ProjectPlanTemplate(
+            [new ProjectPackage("p1", "Draft plan.", "planner"), new ProjectPackage("p2", "Implement.", "developer", ["p1"])],
+            MaxParallelism: 2, RequiredDeliverables: ["p1.json", "p2.json"]),
+        MaxTokens: 50_000, MaxCost: 7.5m, MaxToolCalls: 3, AcceptanceCriteria: ["Plan and code delivered."]);
+
+    [Fact]
+    public async Task Project_roundtrips_through_config_json_and_detects_version_conflicts()
+    {
+        Ulid id;
+        await using (var db = NewDb())
+        {
+            var svc = new ProjectService(new EfProjectRepository(db), Clock);
+            id = (await svc.CreateAsync(ProjectDraft(), CancellationToken.None)).Value!.Id;
+        }
+
+        await using (var db = NewDb())
+        {
+            var repo = new EfProjectRepository(db);
+            var loaded = await repo.FindAsync(id, CancellationToken.None);
+            loaded!.Name.Should().Be("Portal rebuild");
+            loaded.TenantId.Should().Be("t1");
+            loaded.Agents.Should().HaveCount(2);
+            loaded.Agents[0].SystemPrompt.Should().Be("You are the planner.");
+            loaded.Agents[1].SystemPrompt.Should().BeNull();
+            loaded.Plan.Packages.Should().HaveCount(2);
+            loaded.Plan.Packages[1].DependsOn.Should().Equal("p1");
+            loaded.Plan.MaxParallelism.Should().Be(2);
+            loaded.Plan.RequiredDeliverables!.Should().Equal("p1.json", "p2.json");
+            loaded.MaxTokens.Should().Be(50_000);
+            loaded.MaxCost.Should().Be(7.5m);
+            loaded.MaxToolCalls.Should().Be(3);
+            loaded.AcceptanceCriteria.Should().Equal("Plan and code delivered.");
+            (await repo.ListAsync("t1", CancellationToken.None)).Should().ContainSingle();
+        }
+
+        await using var db1 = NewDb();
+        await using var db2 = NewDb();
+        var a = new ProjectService(new EfProjectRepository(db1), Clock);
+        var b = new ProjectService(new EfProjectRepository(db2), Clock);
+        (await a.UpdateAsync(id, ProjectDraft("Renamed"), 0, CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await b.UpdateAsync(id, ProjectDraft("Stale"), 0, CancellationToken.None)).Error!.Code.Should().Be("ConcurrencyConflict");
+
+        await using (var db = NewDb())
+        {
+            var loaded = await new EfProjectRepository(db).FindAsync(id, CancellationToken.None);
+            loaded!.Name.Should().Be("Renamed");
+            loaded.RowVersion.Should().Be(1);
+        }
+    }
 }

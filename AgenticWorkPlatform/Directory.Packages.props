@@ -29,7 +29,8 @@
     <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
     <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.10.0" />
     <!-- ADR-0007: MCP C# SDK. -->
-    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
     <PackageVersion Include="Microsoft.DurableTask.Client.AzureManaged" Version="1.28.0" />
     <PackageVersion Include="Microsoft.DurableTask.Worker.AzureManaged" Version="1.28.0" />
   </ItemGroup>

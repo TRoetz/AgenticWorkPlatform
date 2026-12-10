@@ -170,14 +170,26 @@ public static class OrchestrationEndpoints
             eligibleApprovers, requiredDeliverables!);
         var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gateway, artifactStore, clock, journal, approvals);
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
+        return await FinalizeRunAsync(service, runStore, itemId, summary, http, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Shared post-run tail used by both per-item and project orchestration: persists the run summary, applies outcome transitions and shapes the response.</summary>
+    internal static async Task<IResult> FinalizeRunAsync(
+        WorkItemService service, OrchestrationRunStore runStore, Ulid itemId, RunSummary summary, HttpContext http, CancellationToken cancellationToken)
+    {
         runStore.Save(itemId.ToString(), summary);
+
+        var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+        if (item is null)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "NotFound");
+        }
 
         // A cancellation landing mid-run leaves the item in Cancelling; the run has finished, so
         // compensation is complete and the item closes out instead of stranding.
-        var current = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
-        if (current is not null && current.State == WorkItemState.Cancelling)
+        if (item.State == WorkItemState.Cancelling)
         {
-            var compensated = await service.TransitionAsync(itemId, WorkItemTrigger.CompensationComplete, current.RowVersion,
+            var compensated = await service.TransitionAsync(itemId, WorkItemTrigger.CompensationComplete, item.RowVersion,
                 new Actor("platform-orchestrator", ActorKind.System), "Orchestration run finished after cancellation was requested.", cancellationToken)
                 .ConfigureAwait(false);
             if (!compensated.IsSuccess)
@@ -185,9 +197,8 @@ public static class OrchestrationEndpoints
                 return Problems.From(compensated.Error!);
             }
 
-            item = compensated.Value!;
-            http.Response.Headers.ETag = $"\"{item.RowVersion}\"";
-            return Results.Ok(RunResponse(item, summary));
+            http.Response.Headers.ETag = $"\"{compensated.Value!.RowVersion}\"";
+            return Results.Ok(RunResponse(compensated.Value!, summary));
         }
 
         if (summary.Outcome == RunOutcome.Suspended)

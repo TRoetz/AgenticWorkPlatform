@@ -1,0 +1,175 @@
+using AgentPlatform.SharedKernel;
+using AgentPlatform.WorkManagement.Application;
+using AgentPlatform.WorkManagement.Domain;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
+
+public sealed record CreateProjectRequest(
+    string TenantId,
+    string Name,
+    string Description,
+    ProjectAgentConfig[] Agents,
+    ProjectPlanTemplate Plan,
+    long MaxTokens = 10_000,
+    decimal MaxCost = 2m,
+    int MaxToolCalls = 0,
+    IReadOnlyList<string>? AcceptanceCriteria = null);
+
+public sealed record ProjectDto(
+    string Id,
+    string TenantId,
+    string Name,
+    string Description,
+    ProjectAgentConfig[] Agents,
+    ProjectPlanTemplate Plan,
+    long MaxTokens,
+    decimal MaxCost,
+    int MaxToolCalls,
+    IReadOnlyList<string> AcceptanceCriteria,
+    DateTimeOffset CreatedAt,
+    long Version)
+{
+    public static ProjectDto From(Project p) => new(
+        p.Id.ToString(), p.TenantId, p.Name, p.Description, [.. p.Agents], p.Plan,
+        p.MaxTokens, p.MaxCost, p.MaxToolCalls, p.AcceptanceCriteria, p.CreatedAt, p.RowVersion);
+}
+
+public static class ProjectEndpoints
+{
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapPost("/projects", CreateAsync);
+        api.MapGet("/projects", ListAsync);
+        api.MapGet("/projects/{id}", GetAsync);
+        api.MapPut("/projects/{id}", UpdateAsync);
+    }
+
+    private static async Task<IResult> CreateAsync(CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Auth.TryGetTenant(http, body.TenantId, out var tenantId))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var draft = ToDraft(body, tenantId ?? body.TenantId);
+        if (ProjectConfigValidator.Validate(draft) is { } errors)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        var result = await service.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            return Problems.From(result.Error!);
+        }
+
+        http.Response.Headers.ETag = $"\"{result.Value!.RowVersion}\"";
+        return Results.Created($"/api/v1/projects/{result.Value!.Id}", ProjectDto.From(result.Value!));
+    }
+
+    private static async Task<IResult> ListAsync(HttpContext http, string? tenantId, ProjectService service, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Auth.TryGetTenant(http, tenantId, out var scopedTenant))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        return Results.Ok((await service.ListAsync(scopedTenant, cancellationToken).ConfigureAwait(false)).Select(ProjectDto.From));
+    }
+
+    private static async Task<IResult> GetAsync(string id, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var project = Ulid.TryParse(id, out var uid) ? await service.GetAsync(uid, cancellationToken).ConfigureAwait(false) : null;
+        if (project is null || !Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "NotFound");
+        }
+
+        http.Response.Headers.ETag = $"\"{project.RowVersion}\"";
+        return Results.Ok(ProjectDto.From(project));
+    }
+
+    private static async Task<IResult> UpdateAsync(string id, CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var etag = ReadExpectedVersion(http);
+        if (etag.Error is not null)
+        {
+            return etag.Error;
+        }
+
+        var project = Ulid.TryParse(id, out var uid) ? await service.GetAsync(uid, cancellationToken).ConfigureAwait(false) : null;
+        if (project is null || !Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "NotFound");
+        }
+
+        // Tenant is immutable on update; the stored value wins over any body value.
+        var draft = ToDraft(body, project.TenantId);
+        if (ProjectConfigValidator.Validate(draft) is { } errors)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        var result = await service.UpdateAsync(uid, draft, etag.Version, cancellationToken).ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            return Problems.From(result.Error!);
+        }
+
+        http.Response.Headers.ETag = $"\"{result.Value!.RowVersion}\"";
+        return Results.Ok(ProjectDto.From(result.Value!));
+    }
+
+    private static ProjectDraft ToDraft(CreateProjectRequest body, string tenantId) => new(
+        tenantId, body.Name, body.Description ?? string.Empty, body.Agents ?? [],
+        body.Plan ?? new ProjectPlanTemplate([]), body.MaxTokens, body.MaxCost, body.MaxToolCalls, body.AcceptanceCriteria);
+
+    private static (long Version, IResult? Error) ReadExpectedVersion(HttpContext http)
+    {
+        var ifMatch = http.Request.Headers.IfMatch.FirstOrDefault()?.Trim('"');
+        return long.TryParse(ifMatch, out var version)
+            ? (version, null)
+            : (0, Results.Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "PreconditionRequired",
+                detail: "If-Match header with the current ETag is required."));
+    }
+}

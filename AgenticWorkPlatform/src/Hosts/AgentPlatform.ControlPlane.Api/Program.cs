@@ -44,6 +44,7 @@ if (string.Equals(persistenceProvider, "Sqlite", StringComparison.OrdinalIgnoreC
     var connectionString = builder.Configuration.GetConnectionString("Platform") ?? "Data Source=agent-platform.db";
     builder.Services.AddDbContext<PlatformDbContext>(options => options.UseSqlite(connectionString));
     builder.Services.AddScoped<IWorkItemRepository, EfWorkItemRepository>();
+    builder.Services.AddScoped<IProjectRepository, EfProjectRepository>();
 }
 else if (string.Equals(persistenceProvider, "SqlServer", StringComparison.OrdinalIgnoreCase))
 {
@@ -55,10 +56,12 @@ else if (string.Equals(persistenceProvider, "SqlServer", StringComparison.Ordina
 
     builder.Services.AddDbContext<PlatformDbContext>(options => options.UseSqlServer(connectionString));
     builder.Services.AddScoped<IWorkItemRepository, EfWorkItemRepository>();
+    builder.Services.AddScoped<IProjectRepository, EfProjectRepository>();
 }
 else if (string.Equals(persistenceProvider, "InMemory", StringComparison.OrdinalIgnoreCase))
 {
     builder.Services.AddSingleton<IWorkItemRepository, InMemoryWorkItemRepository>();
+    builder.Services.AddSingleton<IProjectRepository, InMemoryProjectRepository>();
 }
 else
 {
@@ -66,6 +69,17 @@ else
 }
 
 builder.Services.AddScoped<WorkItemService>();
+builder.Services.AddScoped<ProjectService>();
+builder.Services.AddHttpContextAccessor();
+
+// MCP server (streamable HTTP at /mcp) exposing the project tools in McpTools/ProjectTools.cs.
+builder.Services.AddMcpServer()
+    .WithToolsFromAssembly(typeof(Program).Assembly, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+    {
+        // Microsoft.Extensions.AI's tool factory marks the options read-only; reflection-based resolution must be explicit.
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+    })
+    .WithHttpTransport();
 
 var entraEnabled = builder.Configuration.GetValue<bool>("Auth:Entra:Enabled");
 if (entraEnabled)
@@ -155,6 +169,7 @@ app.Use(async (context, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapOpenApi();
+app.MapMcp("/mcp");
 
 if (app.Configuration.GetValue<bool>("Persistence:EnsureCreated") &&
     !string.Equals(persistenceProvider, "InMemory", StringComparison.OrdinalIgnoreCase))
@@ -303,6 +318,8 @@ api.MapPost("/work-items/{id}/resubmit", async (string id, HttpContext http, Wor
 
 PlatformEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
+ProjectOrchestrationEndpoints.Map(api);
+ProjectEndpoints.Map(api);
 await app.RunAsync();
 
 static string Etag(WorkItem item) => $"\"{item.RowVersion}\"";

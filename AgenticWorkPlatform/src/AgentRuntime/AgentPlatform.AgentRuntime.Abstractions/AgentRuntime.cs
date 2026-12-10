@@ -23,7 +23,9 @@ public sealed record AgentRunRequest(
     IReadOnlyList<ArtifactRef> Inputs,
     CapabilityGrant CapabilityGrant,
     BudgetEnvelope Budget,
-    CorrelationContext Correlation);
+    CorrelationContext Correlation,
+    /// <summary>Optional per-run system prompt from project configuration; runtimes fall back to their own instructions when null.</summary>
+    string? SystemPrompt = null);
 
 /// <summary>Spec 8.3 result envelope.</summary>
 public sealed record AgentRunResult(

@@ -49,6 +49,32 @@ public sealed class WorkItemRow
     public long Version { get; set; }
 }
 
+public sealed class ProjectRow
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string TenantId { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public string Description { get; set; } = string.Empty;
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>Serialized agents, plan template and budget (System.Text.Json web defaults).</summary>
+    public string ConfigJson { get; set; } = "{}";
+
+    public long Version { get; set; }
+}
+
+public sealed record ProjectConfigBlob(
+    IReadOnlyList<ProjectAgentConfig>? Agents,
+    ProjectPlanTemplate? Plan,
+    long MaxTokens,
+    decimal MaxCost,
+    int MaxToolCalls,
+    IReadOnlyList<string>? AcceptanceCriteria);
+
 public sealed class AuditRow
 {
     public long Id { get; set; }
@@ -103,6 +129,8 @@ public sealed class PlatformDbContext : DbContext
 
     public DbSet<IdempotencyRow> Idempotency => Set<IdempotencyRow>();
 
+    public DbSet<ProjectRow> Projects => Set<ProjectRow>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
@@ -114,6 +142,16 @@ public sealed class PlatformDbContext : DbContext
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => new { x.TenantId, x.State });
             e.HasIndex(x => x.ProjectId);
+        });
+        modelBuilder.Entity<ProjectRow>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasMaxLength(26);
+            e.Property(x => x.TenantId).HasMaxLength(100);
+            e.Property(x => x.Name).HasMaxLength(200);
+            e.Property(x => x.Description).HasMaxLength(4_000);
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasIndex(x => x.TenantId);
         });
         modelBuilder.Entity<AuditRow>(e =>
         {
@@ -233,4 +271,77 @@ public sealed class EfWorkItemRepository : IWorkItemRepository
         new WorkItemDraft(r.TenantId, r.Title, r.Objective, r.ExpectedOutcome, JsonSerializer.Deserialize<List<string>>(r.CriteriaJson) ?? [], r.RequesterId,
             r.Risk, r.Classification, r.ProjectId is null ? null : Ulid.Parse(r.ProjectId), r.Scope, r.Exclusions, r.Deadline, r.SourceSystemId),
         r.State, r.Version, r.PlanVersion, r.CorrelationId, r.CreatedAt, r.StateReason);
+}
+
+/// <summary>EF Core repository for project configurations.</summary>
+public sealed class EfProjectRepository : IProjectRepository
+{
+    private static readonly JsonSerializerOptions ConfigJsonOptions = new(JsonSerializerDefaults.Web);
+
+    private readonly PlatformDbContext _db;
+
+    public EfProjectRepository(PlatformDbContext db) => _db = db;
+
+    public async Task<Project?> FindAsync(Ulid id, CancellationToken cancellationToken)
+    {
+        var row = await _db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id.ToString(), cancellationToken).ConfigureAwait(false);
+        return row is null ? null : ToDomain(row);
+    }
+
+    public async Task AddAsync(Project project, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        _db.Projects.Add(ToRow(project));
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<Project>> ListAsync(string? tenantId, CancellationToken cancellationToken)
+    {
+        var rows = await _db.Projects.AsNoTracking().Where(x => tenantId == null || x.TenantId == tenantId).OrderBy(x => x.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return [.. rows.Select(ToDomain)];
+    }
+
+    public async Task<Result<bool>> SaveAsync(Project project, long expectedRowVersion, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        var row = await _db.Projects.FirstOrDefaultAsync(x => x.Id == project.Id.ToString(), cancellationToken).ConfigureAwait(false);
+        if (row is null || row.Version != expectedRowVersion)
+        {
+            return Result.Failure<bool>("ConcurrencyConflict", "Project changed since it was read.");
+        }
+
+        row.Name = project.Name;
+        row.Description = project.Description;
+        row.ConfigJson = JsonSerializer.Serialize(ConfigOf(project), ConfigJsonOptions);
+        row.Version = project.RowVersion;
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return Result.Success(true);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Result.Failure<bool>("ConcurrencyConflict", "Project changed since it was read.");
+        }
+    }
+
+    private static ProjectRow ToRow(Project p) => new()
+    {
+        Id = p.Id.ToString(), TenantId = p.TenantId, Name = p.Name, Description = p.Description, CreatedAt = p.CreatedAt,
+        Version = p.RowVersion, ConfigJson = JsonSerializer.Serialize(ConfigOf(p), ConfigJsonOptions),
+    };
+
+    private static Project ToDomain(ProjectRow r) => Project.Rehydrate(Ulid.Parse(r.Id), DraftOf(r), r.CreatedAt, r.Version);
+
+    private static ProjectDraft DraftOf(ProjectRow r)
+    {
+        var blob = JsonSerializer.Deserialize<ProjectConfigBlob>(r.ConfigJson, ConfigJsonOptions);
+        return new ProjectDraft(
+            r.TenantId, r.Name, r.Description, blob?.Agents ?? [], blob?.Plan ?? new ProjectPlanTemplate([]),
+            blob?.MaxTokens ?? 10_000, blob?.MaxCost ?? 2m, blob?.MaxToolCalls ?? 0, blob?.AcceptanceCriteria);
+    }
+
+    private static ProjectConfigBlob ConfigOf(Project p) => new(
+        p.Agents, p.Plan, p.MaxTokens, p.MaxCost, p.MaxToolCalls, p.AcceptanceCriteria);
 }

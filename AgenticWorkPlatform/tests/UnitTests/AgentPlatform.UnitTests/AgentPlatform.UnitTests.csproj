@@ -11,6 +11,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <ProjectReference Include="..\..\..\src\WorkManagement\AgentPlatform.WorkManagement.Domain\AgentPlatform.WorkManagement.Domain.csproj" />
+    <ProjectReference Include="..\..\..\src\WorkManagement\AgentPlatform.WorkManagement.Application\AgentPlatform.WorkManagement.Application.csproj" />
     <ProjectReference Include="..\..\..\src\Orchestration\AgentPlatform.Orchestration.Durable\AgentPlatform.Orchestration.Durable.csproj" />
     <ProjectReference Include="..\..\..\src\AgentRuntime\AgentPlatform.AgentRuntime.Maf\AgentPlatform.AgentRuntime.Maf.csproj" />
     <ProjectReference Include="..\..\..\src\Integrations\AgentPlatform.Integrations.ExternalRead\AgentPlatform.Integrations.ExternalRead.csproj" />

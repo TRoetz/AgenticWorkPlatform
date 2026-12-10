@@ -1,0 +1,187 @@
+using System.Text.Json;
+using AgentPlatform.AgentRuntime.Abstractions;
+using AgentPlatform.Evidence.Domain;
+using AgentPlatform.Governance.Domain;
+using AgentPlatform.Orchestration.Durable;
+using AgentPlatform.SharedKernel;
+using AgentPlatform.ToolGateway;
+using AgentPlatform.WorkManagement.Application;
+using AgentPlatform.WorkManagement.Domain;
+using Microsoft.AspNetCore.Routing;
+
+/// <summary>Failure carrying an HTTP status so both the REST handler and MCP tools can map it to a response.</summary>
+internal sealed class ProjectRunException(int statusCode, string title, string detail) : Exception(detail)
+{
+    public int StatusCode { get; } = statusCode;
+
+    public string Title { get; } = title;
+}
+
+public static class ProjectOrchestrationEndpoints
+{
+    private static readonly Actor PlatformActor = new("platform-orchestrator", ActorKind.System);
+
+    public static void Map(RouteGroupBuilder api) => api.MapPost("/projects/{projectId}/orchestrate", RunAsync);
+
+    private static async Task<IResult> RunAsync(
+        string projectId, HttpContext http, ProjectService projects, WorkItemService service, OrchestrationRunStore runStore,
+        IServiceProvider services, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (item, summary) = await ExecuteProjectRunCoreAsync(
+                projectId, http, projects, service, runStore, services, cancellationToken).ConfigureAwait(false);
+            return await OrchestrationEndpoints.FinalizeRunAsync(service, runStore, item.Id, summary, http, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ProjectRunException ex)
+        {
+            return Results.Problem(statusCode: ex.StatusCode, title: ex.Title, detail: ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Full project run pipeline: resolves the caller and project, creates a governed work item from the stored
+    /// configuration, advances it to Running through the state machine, journals the run definition and executes
+    /// the orchestrator. Post-run transitions are applied by the caller via OrchestrationEndpoints.FinalizeRunAsync.
+    /// </summary>
+    internal static async Task<(WorkItem Item, RunSummary Summary)> ExecuteProjectRunCoreAsync(
+        string projectId, HttpContext http, ProjectService projects, WorkItemService service, OrchestrationRunStore runStore,
+        IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var actor = Auth.Resolve(http) ?? throw new ProjectRunException(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
+        if (!Auth.HasRole(http, "PlanApprover"))
+        {
+            throw new ProjectRunException(StatusCodes.Status403Forbidden, "Forbidden", "The PlanApprover role is required to orchestrate a project.");
+        }
+
+        if (!Ulid.TryParse(projectId, out var projectUid))
+        {
+            throw new ProjectRunException(StatusCodes.Status404NotFound, "NotFound", "Project not found.");
+        }
+
+        var project = await projects.GetAsync(projectUid, cancellationToken).ConfigureAwait(false)
+            ?? throw new ProjectRunException(StatusCodes.Status404NotFound, "NotFound", "Project not found.");
+        if (!Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            throw new ProjectRunException(StatusCodes.Status404NotFound, "NotFound", "Project not found.");
+        }
+
+        var runtime = services.GetService<IPlatformAgentRuntime>()
+            ?? throw new ProjectRunException(
+                StatusCodes.Status503ServiceUnavailable, "OrchestrationUnavailable", "No IPlatformAgentRuntime has been configured for this host.");
+
+        // Deterministic work item built from the stored configuration.
+        var objective = string.IsNullOrWhiteSpace(project.Description)
+            ? (project.Plan.Packages.Count > 0 ? project.Plan.Packages[0].Objective : null) ?? project.Name
+            : project.Description;
+        var draft = new WorkItemDraft(
+            project.TenantId, $"{project.Name} - agent run", objective,
+            "All required deliverables produced and validated by the acceptance pipeline.",
+            project.AcceptanceCriteria, actor.Id, ProjectId: project.Id);
+
+        var created = await service.CreateAsync(draft, null, cancellationToken).ConfigureAwait(false);
+        if (!created.IsSuccess)
+        {
+            throw ToProjectRunException(created);
+        }
+
+        var item = created.Value!;
+
+        // Draft → Submitted (the requester submits their own run request; the validator guarantees criteria exist).
+        var submitted = await service.SubmitAsync(item.Id, item.RowVersion, actor, cancellationToken).ConfigureAwait(false);
+        if (!submitted.IsSuccess)
+        {
+            throw ToProjectRunException(submitted);
+        }
+
+        item = submitted.Value!;
+
+        // Submitted → Assessing → Ready. Plan review for project runs happens when the ProjectManager saves this
+        // configuration (create/update requires ProjectManager), so the platform advances intake and passes the plan
+        // with a System actor instead of requiring a second human to approve each run's plan. Action-level governance
+        // is untouched: consequential tool calls still suspend on ApprovalRequest inside the orchestrator.
+        var intake = await service.TransitionAsync(item.Id, WorkItemTrigger.AcceptIntake, item.RowVersion, PlatformActor, null, cancellationToken)
+            .ConfigureAwait(false);
+        if (!intake.IsSuccess)
+        {
+            throw ToProjectRunException(intake);
+        }
+
+        var planPassed = await service.TransitionAsync(
+                item.Id, WorkItemTrigger.PlanPasses, intake.Value!.RowVersion, PlatformActor, "Project plan pre-approved at configuration time.", cancellationToken)
+            .ConfigureAwait(false);
+        if (!planPassed.IsSuccess)
+        {
+            throw ToProjectRunException(planPassed);
+        }
+
+        // Ready → Running.
+        var started = await service.TransitionAsync(item.Id, WorkItemTrigger.StartOrchestration, planPassed.Value!.RowVersion, PlatformActor, null, cancellationToken)
+            .ConfigureAwait(false);
+        if (!started.IsSuccess)
+        {
+            throw ToProjectRunException(started);
+        }
+
+        item = started.Value!;
+
+        // Journal the run definition so later resumes through POST /work-items/{id}/orchestrate match byte-for-byte.
+        var runRequest = new OrchestrationRunRequest(
+            [.. project.Plan.Packages.Select(p => new OrchestrationPackageRequest(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor))],
+            project.Plan.MaxParallelism, project.MaxTokens, project.MaxCost, project.MaxToolCalls, project.Plan.RequiredDeliverables);
+        var requiredDeliverables = runRequest.RequiredDeliverables ?? [.. runRequest.Packages!.Select(p => $"{p.Id}.json")];
+        var journal = services.GetRequiredService<IDurableJournal>();
+        journal.Put(item.Id.ToString(), "orchestration:definition", JsonSerializer.Serialize(new { body = runRequest, requiredDeliverables }));
+
+        // Grant, budget and orchestrator — same shape as the per-item orchestration endpoint.
+        var configuration = services.GetRequiredService<IConfiguration>();
+        var clock = services.GetRequiredService<IClock>();
+        var grantedScopes = configuration.GetSection("Orchestration:GrantedToolScopes").Get<ToolScope[]>() ?? [];
+        var grant = new CapabilityGrant(item.Id, grantedScopes, ToClassification(item.Classification), clock.UtcNow.AddHours(1));
+        var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
+
+        // Per-agent system prompts from the project config; blank prompts are skipped so runtimes fall back to their own instructions.
+        var agentInstructions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var agent in project.Agents)
+        {
+            if (!string.IsNullOrWhiteSpace(agent.SystemPrompt))
+            {
+                agentInstructions[agent.ProfileName] = agent.SystemPrompt;
+            }
+        }
+
+        var plan = new WorkPlan(
+            [.. project.Plan.Packages.Select(p => new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor))],
+            project.Plan.MaxParallelism);
+        var input = new OrchestrationInput(item, plan, grant,
+            new BudgetEnvelope(project.MaxTokens, project.MaxCost, project.MaxToolCalls, maxRetries: 0),
+            eligibleApprovers, requiredDeliverables, agentInstructions.Count > 0 ? agentInstructions : null);
+
+        var orchestrator = new WorkItemOrchestrator(
+            new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
+            services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>());
+        var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
+        return (item, summary);
+    }
+
+    private static ProjectRunException ToProjectRunException(Result<WorkItem> result) => new(
+        result.Error!.Code switch
+        {
+            "NotFound" => StatusCodes.Status404NotFound,
+            "ConcurrencyConflict" => StatusCodes.Status412PreconditionFailed,
+            "Forbidden" or "SelfApproval" => StatusCodes.Status403Forbidden,
+            "InvalidTransition" => StatusCodes.Status409Conflict,
+            _ => StatusCodes.Status400BadRequest,
+        },
+        result.Error.Code, result.Error.Message);
+
+    private static Classification ToClassification(DataClassification classification) => classification switch
+    {
+        DataClassification.Public => Classification.Public,
+        DataClassification.Internal => Classification.Internal,
+        DataClassification.Confidential => Classification.Confidential,
+        DataClassification.Restricted => Classification.Restricted,
+        _ => throw new ArgumentOutOfRangeException(nameof(classification)),
+    };
+}
