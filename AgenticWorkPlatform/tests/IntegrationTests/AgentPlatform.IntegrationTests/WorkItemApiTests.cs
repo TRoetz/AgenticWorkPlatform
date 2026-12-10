@@ -17,19 +17,25 @@ namespace AgentPlatform.IntegrationTests;
 
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
+    public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "awp-tests", Guid.NewGuid().ToString("N"));
+
     protected override void ConfigureWebHost(IWebHostBuilder builder) =>
         builder.UseSetting("Auth:DevHeaders", "true")
-            .UseSetting("Orchestration:EnableFakeRuntime", "true");
+            .UseSetting("Orchestration:EnableFakeRuntime", "true")
+            .UseSetting("Platform:DataDirectory", DataDirectory);
 }
 
 /// <summary>Factory whose runtime proposes a gated action and whose gateway accepts the tool call.</summary>
 internal sealed class ScriptedApiFactory : WebApplicationFactory<Program>
 {
+    public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "awp-tests", Guid.NewGuid().ToString("N"));
+
     protected override void ConfigureWebHost(IWebHostBuilder builder) =>
         builder.UseSetting("Auth:DevHeaders", "true")
             .UseSetting("Orchestration:EnableFakeRuntime", "true")
             .UseSetting("Orchestration:GrantedToolScopes:0:ToolName", "create_pr")
             .UseSetting("Orchestration:GrantedToolScopes:0:ResourcePrefix", "")
+            .UseSetting("Platform:DataDirectory", DataDirectory)
             .ConfigureTestServices(services =>
             {
                 services.AddSingleton<IPlatformAgentRuntime>(new FakeAgentRuntime(r => FakeAgentRuntime.DefaultResult(r) with

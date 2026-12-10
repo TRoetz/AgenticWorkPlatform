@@ -173,11 +173,44 @@ public sealed class ApprovalRequest
         RequesterId = requesterId;
         ActionType = actionType;
         TargetResource = targetResource;
+        NormalizedArguments = normalizedArguments;
         PayloadHash = HashPayload(actionType, targetResource, normalizedArguments);
         EligibleApprovers = eligibleApprovers;
         ExpiresAt = expiresAt;
         PolicyReason = policyReason;
         Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    }
+
+    /// <summary>Rehydrates persisted state verbatim for stores; trusts the frozen status, decision, and row version.</summary>
+    public static ApprovalRequest Restore(
+        Ulid id, ApprovalType type, string requesterId, string actionType, string targetResource, string normalizedArguments,
+        IReadOnlyCollection<string> eligibleApprovers, DateTimeOffset expiresAt, string policyReason, string token,
+        ApprovalStatus status, ApprovalEvent? decision, long rowVersion)
+    {
+        return new ApprovalRequest(
+            id, type, requesterId, actionType, targetResource, normalizedArguments, eligibleApprovers, expiresAt, policyReason,
+            token, status, decision, rowVersion);
+    }
+
+    private ApprovalRequest(
+        Ulid id, ApprovalType type, string requesterId, string actionType, string targetResource, string normalizedArguments,
+        IReadOnlyCollection<string> eligibleApprovers, DateTimeOffset expiresAt, string policyReason, string token,
+        ApprovalStatus status, ApprovalEvent? decision, long rowVersion)
+    {
+        Id = id;
+        Type = type;
+        RequesterId = requesterId;
+        ActionType = actionType;
+        TargetResource = targetResource;
+        NormalizedArguments = normalizedArguments;
+        PayloadHash = HashPayload(actionType, targetResource, normalizedArguments);
+        EligibleApprovers = eligibleApprovers;
+        ExpiresAt = expiresAt;
+        PolicyReason = policyReason;
+        Token = token;
+        Status = status;
+        Decision = decision;
+        RowVersion = rowVersion;
     }
 
     public Ulid Id { get; }
@@ -189,6 +222,9 @@ public sealed class ApprovalRequest
     public string ActionType { get; }
 
     public string TargetResource { get; }
+
+    /// <summary>Frozen argument payload the approval was requested against; part of the payload hash.</summary>
+    public string NormalizedArguments { get; }
 
     public string PayloadHash { get; }
 

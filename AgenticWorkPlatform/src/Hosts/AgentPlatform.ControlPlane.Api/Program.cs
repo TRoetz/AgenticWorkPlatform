@@ -25,7 +25,9 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddSingleton<IDurableJournal, InMemoryDurableJournal>();
 builder.Services.AddSingleton<IApprovalStore, InMemoryApprovalStore>();
-builder.Services.AddSingleton<IArtifactStore, InMemoryArtifactStore>();
+var platformDataDir = builder.Configuration["Platform:DataDirectory"]
+    ?? Path.Combine(builder.Environment.ContentRootPath, "App_Data", "platform");
+builder.Services.AddSingleton<IArtifactStore>(new FileArtifactStore(Path.Combine(platformDataDir, "artifacts")));
 builder.Services.AddSingleton<ToolRegistry>();
 builder.Services.AddSingleton<IPolicyDecisionPoint, DefaultPolicyDecisionPoint>();
 builder.Services.AddSingleton<SideEffectLedger>();
@@ -106,7 +108,7 @@ else
 }
 
 builder.Services.AddAuthorization();
-builder.Services.AddSingleton<PlatformFeatureStore>();
+builder.Services.AddSingleton(sp => new PlatformFeatureStore(platformDataDir, sp.GetRequiredService<IArtifactStore>()));
 var openTelemetry = builder.Services.AddOpenTelemetry();
 openTelemetry.WithTracing(tracing =>
 {

@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Governance.Domain;
 using AgentPlatform.SharedKernel;
@@ -24,7 +26,19 @@ public sealed class PlatformFeatureStore
     private readonly ConcurrentDictionary<string, (ApprovalRequest Approval, string TenantId)> _approvals = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AgentCatalogEntry> _agents = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (EvidenceRecord Record, ArtifactRef Artifact, string MediaType, string TenantId)> _evidence = new(StringComparer.Ordinal);
-    private readonly InMemoryArtifactStore _artifacts = new();
+    private readonly IArtifactStore _artifacts;
+    private readonly string _approvalsFile;
+    private readonly string _evidenceFile;
+    private readonly object _gate = new();
+
+    public PlatformFeatureStore(string dataDirectory, IArtifactStore artifacts)
+    {
+        _artifacts = artifacts;
+        Directory.CreateDirectory(dataDirectory);
+        _approvalsFile = Path.Combine(dataDirectory, "approvals.json");
+        _evidenceFile = Path.Combine(dataDirectory, "evidence.json");
+        Load();
+    }
 
     public IEnumerable<ApprovalRequest> ApprovalsFor(string tenantId) =>
         _approvals.Values.Where(x => x.TenantId == tenantId).Select(x => x.Approval);
@@ -32,7 +46,14 @@ public sealed class PlatformFeatureStore
     public ApprovalRequest? FindApproval(string id, string tenantId) =>
         _approvals.TryGetValue(id, out var item) && item.TenantId == tenantId ? item.Approval : null;
 
-    public void AddApproval(ApprovalRequest approval, string tenantId) => _approvals.TryAdd(approval.Id.ToString(), (approval, tenantId));
+    public void AddApproval(ApprovalRequest approval, string tenantId)
+    {
+        _approvals.TryAdd(approval.Id.ToString(), (approval, tenantId));
+        SaveApprovals();
+    }
+
+    /// <summary>Persists in-place mutations (resolve) made to an already-stored approval.</summary>
+    public void PersistApproval(ApprovalRequest approval) => SaveApprovals();
 
     public IEnumerable<AgentCatalogEntry> Agents => _agents.Values.OrderBy(x => x.Name, StringComparer.Ordinal);
 
@@ -51,6 +72,7 @@ public sealed class PlatformFeatureStore
         var record = new EvidenceRecord(Ulid.New(clock.UtcNow).ToString(), EvidenceType.SourceDocument, sourceRef,
             ContentHash.Sha256(content), locator, clock.UtcNow);
         _evidence[record.EvidenceId] = (record, artifact, mediaType, tenantId);
+        SaveEvidence();
         return new EvidenceSummary(record.EvidenceId, record.Type.ToString(), record.SourceRef, record.ContentHash, record.Locator,
             record.CapturedAt, mediaType, artifact.Uri, artifact.Length);
     }
@@ -59,6 +81,81 @@ public sealed class PlatformFeatureStore
         _evidence.TryGetValue(id, out var item) && item.TenantId == tenantId
             ? await _artifacts.GetAsync(item.Artifact, ct).ConfigureAwait(false)
             : null;
+
+    private void Load()
+    {
+        foreach (var row in ReadAll<PersistedApproval>(_approvalsFile))
+        {
+            var approval = ApprovalRequest.Restore(row.Id, row.Type, row.RequesterId, row.ActionType, row.TargetResource, row.NormalizedArguments,
+                row.EligibleApprovers, row.ExpiresAt, row.PolicyReason, row.Token, row.Status, row.Decision, row.RowVersion);
+            _approvals.TryAdd(row.Id.ToString(), (approval, row.TenantId));
+        }
+
+        foreach (var row in ReadAll<PersistedEvidence>(_evidenceFile))
+        {
+            _evidence.TryAdd(row.EvidenceId, (new EvidenceRecord(row.EvidenceId, row.Type, row.SourceRef, row.ContentHash, row.Locator, row.CapturedAt),
+                row.Artifact, row.MediaType, row.TenantId));
+        }
+    }
+
+    private void SaveApprovals()
+    {
+        var rows = _approvals.Values.Select(x => new PersistedApproval(x.TenantId, x.Approval.Id, x.Approval.Type, x.Approval.RequesterId,
+            x.Approval.ActionType, x.Approval.TargetResource, x.Approval.NormalizedArguments, x.Approval.EligibleApprovers, x.Approval.ExpiresAt,
+            x.Approval.PolicyReason, x.Approval.Token, x.Approval.Status, x.Approval.Decision, x.Approval.RowVersion)).ToList();
+        WriteAll(_approvalsFile, rows);
+    }
+
+    private void SaveEvidence()
+    {
+        var rows = _evidence.Values.Select(x => new PersistedEvidence(x.TenantId, x.Record.EvidenceId, x.Record.Type, x.Record.SourceRef,
+            x.Record.ContentHash, x.Record.Locator, x.Record.CapturedAt, x.MediaType, x.Artifact)).ToList();
+        WriteAll(_evidenceFile, rows);
+    }
+
+    private static List<T> ReadAll<T>(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<T>>(File.ReadAllText(path), PlatformStoreJson.Options) ?? [];
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Platform store file '{path}' is corrupt and cannot be loaded.", ex);
+        }
+    }
+
+    private void WriteAll<T>(string path, List<T> rows)
+    {
+        lock (_gate)
+        {
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(rows, PlatformStoreJson.Options));
+            File.Move(temp, path, overwrite: true);
+        }
+    }
+}
+
+internal sealed record PersistedApproval(
+    string TenantId, Ulid Id, ApprovalType Type, string RequesterId, string ActionType, string TargetResource, string NormalizedArguments,
+    IReadOnlyCollection<string> EligibleApprovers, DateTimeOffset ExpiresAt, string PolicyReason, string Token,
+    ApprovalStatus Status, ApprovalEvent? Decision, long RowVersion);
+
+internal sealed record PersistedEvidence(
+    string TenantId, string EvidenceId, EvidenceType Type, string SourceRef, string ContentHash, string? Locator,
+    DateTimeOffset CapturedAt, string MediaType, ArtifactRef Artifact);
+
+internal static class PlatformStoreJson
+{
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new UlidJsonConverter(), new JsonStringEnumConverter() },
+    };
 }
 
 public static class PlatformEndpoints
@@ -175,6 +272,10 @@ public static class PlatformEndpoints
             }
 
             var result = approval.Resolve(actor.Id, decision, body.Comment, body.Version, clock.UtcNow, DefaultPolicyDecisionPoint.Version);
+            if (result.IsSuccess)
+            {
+                store.PersistApproval(approval);
+            }
             return result.IsSuccess ? Results.Ok(ToSummary(approval)) : Problems.From(result.Error!);
         });
 
