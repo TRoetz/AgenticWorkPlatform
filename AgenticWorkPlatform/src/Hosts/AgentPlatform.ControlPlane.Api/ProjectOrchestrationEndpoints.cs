@@ -23,7 +23,7 @@ public static class ProjectOrchestrationEndpoints
 
     public static void Map(RouteGroupBuilder api) => api.MapPost("/projects/{projectId}/orchestrate", RunAsync);
 
-    private static async Task<IResult> RunAsync(
+    internal static async Task<IResult> RunAsync(
         string projectId, HttpContext http, ProjectService projects, WorkItemService service, OrchestrationRunStore runStore,
         IServiceProvider services, CancellationToken cancellationToken)
     {

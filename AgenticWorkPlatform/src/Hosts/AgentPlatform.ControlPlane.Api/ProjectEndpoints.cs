@@ -44,7 +44,7 @@ public static class ProjectEndpoints
         api.MapPut("/projects/{id}", UpdateAsync);
     }
 
-    private static async Task<IResult> CreateAsync(CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    internal static async Task<IResult> CreateAsync(CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
         {
@@ -77,7 +77,7 @@ public static class ProjectEndpoints
         return Results.Created($"/api/v1/projects/{result.Value!.Id}", ProjectDto.From(result.Value!));
     }
 
-    private static async Task<IResult> ListAsync(HttpContext http, string? tenantId, ProjectService service, CancellationToken cancellationToken)
+    internal static async Task<IResult> ListAsync(HttpContext http, string? tenantId, ProjectService service, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
         {
@@ -97,7 +97,7 @@ public static class ProjectEndpoints
         return Results.Ok((await service.ListAsync(scopedTenant, cancellationToken).ConfigureAwait(false)).Select(ProjectDto.From));
     }
 
-    private static async Task<IResult> GetAsync(string id, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    internal static async Task<IResult> GetAsync(string id, HttpContext http, ProjectService service, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
         {
@@ -119,7 +119,7 @@ public static class ProjectEndpoints
         return Results.Ok(ProjectDto.From(project));
     }
 
-    private static async Task<IResult> UpdateAsync(string id, CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    internal static async Task<IResult> UpdateAsync(string id, CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
         {

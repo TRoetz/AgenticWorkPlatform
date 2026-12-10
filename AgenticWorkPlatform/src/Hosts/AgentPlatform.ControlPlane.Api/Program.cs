@@ -90,6 +90,8 @@ builder.Services.AddMcpServer()
     {
         // Microsoft.Extensions.AI's tool factory marks the options read-only; reflection-based resolution must be explicit.
         TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+        // Tool args mirror REST bodies, which use enum names ("Low"); the converter also still accepts ordinals.
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
     })
     .WithHttpTransport();
 
@@ -211,174 +213,32 @@ if (app.Configuration.GetValue<bool>("Persistence:EnsureCreated") &&
 }
 
 var api = app.MapGroup("/api/v1");
-api.MapPost("/work-items", async (CreateWorkItemRequest body, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    var actor = Auth.Resolve(http);
-    if (actor is null)
-    {
-        return Results.Unauthorized();
-    }
+api.MapPost("/work-items", (CreateWorkItemRequest body, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.CreateAsync(body, http, svc, ct));
 
-    if (!Auth.HasRole(http, "WorkRequester"))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
+api.MapGet("/work-items", (string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.ListAsync(tenantId, http, svc, ct));
 
-    if (!Auth.TryGetTenant(http, body.TenantId, out var tenantId))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
+api.MapGet("/work-items/{id}", (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.GetAsync(id, http, svc, ct));
 
-    Ulid? projectId = null;
-    if (body.ProjectId is not null)
-    {
-        if (!Ulid.TryParse(body.ProjectId, out var parsedProjectId))
-        {
-            return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Project ID must be a ULID."] });
-        }
+api.MapGet("/work-items/{id}/timeline", (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.TimelineAsync(id, http, svc, ct));
 
-        projectId = parsedProjectId;
-    }
+api.MapPost("/work-items/{id}/submit", (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.SubmitAsync(id, http, svc, ct));
 
-    var draft = new WorkItemDraft(tenantId ?? body.TenantId, body.Title, body.Objective, body.ExpectedOutcome, body.AcceptanceCriteria ?? [], actor.Id,
-        body.Risk, body.Classification, projectId, body.Scope, body.Exclusions, body.Deadline, body.SourceSystemId);
-    var result = await svc.CreateAsync(draft, http.Request.Headers["Idempotency-Key"].FirstOrDefault(), ct);
-    if (!result.IsSuccess)
-    {
-        return Problems.From(result.Error!);
-    }
+api.MapPost("/work-items/{id}/cancel", (string id, [FromBody] CancelRequest? body, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.CancelAsync(id, body, http, svc, ct));
 
-    http.Response.Headers.ETag = Etag(result.Value!);
-    return Results.Created($"/api/v1/work-items/{result.Value!.Id}", WorkItemDto.From(result.Value!));
-});
-
-api.MapGet("/work-items", async (string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!Auth.HasRole(http, "WorkRequester", "Auditor", "ProjectManager"))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    if (!Auth.TryGetTenant(http, tenantId, out var scopedTenant))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    return Results.Ok((await svc.ListAsync(scopedTenant, ct)).Select(WorkItemDto.From));
-});
-
-api.MapGet("/work-items/{id}", async (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!Auth.HasRole(http, "WorkRequester", "Auditor", "ProjectManager"))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    var item = Ulid.TryParse(id, out var uid) ? await svc.GetAsync(uid, ct) : null;
-    if (item is null || !Auth.TryGetTenant(http, item.TenantId, out _))
-    {
-        return Results.Problem(statusCode: 404, title: "NotFound");
-    }
-
-    http.Response.Headers.ETag = Etag(item);
-    return Results.Ok(WorkItemDto.From(item));
-});
-
-api.MapGet("/work-items/{id}/timeline", async (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!Auth.HasRole(http, "WorkRequester", "Auditor", "ProjectManager"))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    var item = Ulid.TryParse(id, out var uid) ? await svc.GetAsync(uid, ct) : null;
-    return item is not null && Auth.TryGetTenant(http, item.TenantId, out _)
-        ? Results.Ok(await svc.TimelineAsync(uid, ct))
-        : Results.Problem(statusCode: 404, title: "NotFound");
-});
-
-api.MapPost("/work-items/{id}/submit", async (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    return Auth.HasRole(http, "WorkRequester")
-        ? await Act(id, http, svc, (uid, version, actor) => svc.SubmitAsync(uid, version, actor, ct))
-        : Results.StatusCode(StatusCodes.Status403Forbidden);
-});
-
-api.MapPost("/work-items/{id}/cancel", async (string id, [FromBody] CancelRequest? body, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    return Auth.HasRole(http, "WorkRequester")
-        ? await Act(id, http, svc, (uid, version, actor) => svc.CancelAsync(uid, version, actor, body?.Reason, ct))
-        : Results.StatusCode(StatusCodes.Status403Forbidden);
-});
-
-api.MapPost("/work-items/{id}/resubmit", async (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    return Auth.HasRole(http, "WorkRequester")
-        ? await Act(id, http, svc, (uid, version, actor) => svc.TransitionAsync(uid, WorkItemTrigger.Resubmit, version, actor, null, ct))
-        : Results.StatusCode(StatusCodes.Status403Forbidden);
-});
-
+api.MapPost("/work-items/{id}/resubmit", (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    WorkItemEndpoints.ResubmitAsync(id, http, svc, ct));
 
 api.MapGet("/autopilot", (HttpContext http, AutopilotService autopilot) =>
-{
-    if (Auth.Resolve(http) is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!Auth.HasRole(http, "ActionApprover", "PlanApprover", "Auditor"))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    return Results.Ok(new { enabled = autopilot.Enabled });
-});
+    PlatformEndpoints.GetAutopilot(http, autopilot));
 
 api.MapPut("/autopilot", (AutopilotToggle body, HttpContext http, AutopilotService autopilot) =>
-{
-    if (Auth.Resolve(http) is not { } actor)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!Auth.HasRole(http, "ActionApprover", "PlanApprover"))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    autopilot.Set(body.Enabled);
-    return Results.Ok(new { enabled = autopilot.Enabled, setBy = actor.Id });
-});
+    PlatformEndpoints.SetAutopilot(body, http, autopilot));
 static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint)
 {
     var ai = configuration.GetSection("Ai");
@@ -413,8 +273,6 @@ ProjectEndpoints.Map(api);
 StepFlowProxyEndpoints.Map(app);
 await app.RunAsync();
 
-static string Etag(WorkItem item) => $"\"{item.RowVersion}\"";
-
 static void ConfigureOtlp(OpenTelemetry.Exporter.OtlpExporterOptions options, IConfiguration configuration)
 {
     var endpoint = configuration["OpenTelemetry:Otlp:Endpoint"];
@@ -422,41 +280,6 @@ static void ConfigureOtlp(OpenTelemetry.Exporter.OtlpExporterOptions options, IC
     {
         options.Endpoint = new Uri(endpoint);
     }
-}
-
-static async Task<IResult> Act(string id, HttpContext http, WorkItemService service, Func<Ulid, long, Actor, Task<Result<WorkItem>>> action)
-{
-    var actor = Auth.Resolve(http);
-    if (actor is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!Ulid.TryParse(id, out var uid))
-    {
-        return Results.Problem(statusCode: 404, title: "NotFound");
-    }
-
-    var current = await service.GetAsync(uid, http.RequestAborted);
-    if (current is null || !Auth.TryGetTenant(http, current.TenantId, out _))
-    {
-        return Results.Problem(statusCode: 404, title: "NotFound");
-    }
-
-    var ifMatch = http.Request.Headers.IfMatch.FirstOrDefault()?.Trim('"');
-    if (!long.TryParse(ifMatch, out var version))
-    {
-        return Results.Problem(statusCode: 428, title: "PreconditionRequired", detail: "If-Match header with the current ETag is required.");
-    }
-
-    var result = await action(uid, version, actor);
-    if (!result.IsSuccess)
-    {
-        return Problems.From(result.Error!);
-    }
-
-    http.Response.Headers.ETag = Etag(result.Value!);
-    return Results.Ok(WorkItemDto.From(result.Value!));
 }
 
 /// <summary>Exposed for WebApplicationFactory-based tests.</summary>

@@ -184,322 +184,387 @@ public static class PlatformEndpoints
 
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapPost("/work-items/{id}/accept", async (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-        {
-            if (Auth.Resolve(http) is not { } actor)
-            {
-                return Results.Unauthorized();
-            }
-
-            if (!Auth.HasRole(http, "DeliverableAcceptor"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            return await TransitionAsync(id, http, svc, (uid, version) =>
-                svc.TransitionAsync(uid, WorkItemTrigger.Accept, version, actor, null, ct)).ConfigureAwait(false);
-        });
+        api.MapPost("/work-items/{id}/accept", (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+            AcceptAsync(id, http, svc, ct));
 
         api.MapGet("/approvals", (string? status, HttpContext http, PlatformFeatureStore store) =>
-        {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
-
-            if (!Auth.HasRole(http, "ActionApprover", "Auditor", "ProjectManager"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (!TryTenant(http, out var tenantId))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            var requests = store.ApprovalsFor(tenantId)
-                .Where(x => status is null || x.Status.ToString().Equals(status, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(x => x.ExpiresAt)
-                .Select(ToSummary);
-            return Results.Ok(requests);
-        });
+            ListApprovals(status, http, store));
 
         api.MapPost("/approvals", (CreateApprovalRequest body, HttpContext http, PlatformFeatureStore store, IClock clock) =>
-        {
-            if (Auth.Resolve(http) is not { } actor)
-            {
-                return Results.Unauthorized();
-            }
-
-            if (!Auth.HasRole(http, "WorkRequester", "AgentOperator"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (!TryTenant(http, out var tenantId))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (body.EligibleApprovers is not { Count: > 0 } || body.ExpiresAt <= clock.UtcNow ||
-                body.ExpiresAt > clock.UtcNow.AddDays(30) || string.IsNullOrWhiteSpace(body.ActionType) ||
-                string.IsNullOrWhiteSpace(body.TargetResource))
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["request"] = ["Approvers, action, target and expiry within 30 days are required."] });
-            }
-
-            var approval = new ApprovalRequest(Ulid.New(clock.UtcNow), body.Type, actor.Id, body.ActionType,
-                body.TargetResource, body.NormalizedArguments ?? "{}", body.EligibleApprovers, body.ExpiresAt, body.PolicyReason ?? "Manual review.");
-            store.AddApproval(approval, tenantId);
-            return Results.Created($"/api/v1/approvals/{approval.Id}", ToSummary(approval));
-        });
+            CreateApproval(body, http, store, clock));
 
         api.MapPost("/approvals/{id}/resolve", (string id, ResolveApprovalRequest body, HttpContext http, PlatformFeatureStore store, IClock clock) =>
-        {
-            if (Auth.Resolve(http) is not { } actor)
-            {
-                return Results.Unauthorized();
-            }
+            ResolveApproval(id, body, http, store, clock));
 
-            if (!Auth.HasRole(http, "ActionApprover", "DeliverableAcceptor"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (string.Equals(actor.Id, AgentPlatform.Orchestration.Durable.WorkItemOrchestrator.AutopilotApproverId, StringComparison.Ordinal))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (!TryTenant(http, out var tenantId))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            var approval = store.FindApproval(id, tenantId);
-            if (approval is null)
-            {
-                return Results.NotFound();
-            }
-
-            if (!Enum.TryParse<ApprovalStatus>(body.Decision, true, out var decision) ||
-                decision is not (ApprovalStatus.Approved or ApprovalStatus.Rejected or ApprovalStatus.RevisionRequested))
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["decision"] = ["Decision must be Approved, Rejected, or RevisionRequested."] });
-            }
-
-            var result = approval.Resolve(actor.Id, decision, body.Comment, body.Version, clock.UtcNow, DefaultPolicyDecisionPoint.Version);
-            if (result.IsSuccess)
-            {
-                store.PersistApproval(approval);
-            }
-            return result.IsSuccess ? Results.Ok(ToSummary(approval)) : Problems.From(result.Error!);
-        });
-
-        api.MapGet("/agents", (HttpContext http, PlatformFeatureStore store) =>
-        {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
-
-            if (!Auth.HasRole(http, "AgentOperator", "ProjectManager", "Auditor"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            return Results.Ok(store.Agents);
-        });
+        api.MapGet("/agents", (HttpContext http, PlatformFeatureStore store) => ListAgents(http, store));
 
         api.MapPost("/agents", (CreateAgentRequest body, HttpContext http, PlatformFeatureStore store, IClock clock) =>
-        {
-            if (Auth.Resolve(http) is not { } actor)
-            {
-                return Results.Unauthorized();
-            }
-
-            if (!Auth.HasRole(http, "AgentCatalogManager"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (string.IsNullOrWhiteSpace(body.Name) || string.IsNullOrWhiteSpace(body.Version) || string.IsNullOrWhiteSpace(body.Description))
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["agent"] = ["Name, version, and description are required."] });
-            }
-
-            var entry = new AgentCatalogEntry(Ulid.New(clock.UtcNow).ToString(), body.Name.Trim(), body.Description.Trim(),
-                body.Version.Trim(), actor.Id, "Draft", clock.UtcNow);
-            store.SaveAgent(entry);
-            return Results.Created($"/api/v1/agents/{entry.Id}", entry);
-        });
+            CreateAgent(body, http, store, clock));
 
         api.MapPost("/agents/{id}/status", (string id, AgentStatusRequest body, HttpContext http, PlatformFeatureStore store, IClock clock) =>
+            SetAgentStatus(id, body, http, store, clock));
+
+        api.MapGet("/projects/{projectId}/dashboard", (string projectId, string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+            GetDashboard(projectId, tenantId, http, svc, ct));
+
+        api.MapGet("/evidence", (HttpContext http, PlatformFeatureStore store) => ListEvidence(http, store));
+
+        api.MapPost("/evidence", (UploadEvidenceRequest body, HttpContext http, PlatformFeatureStore store, IClock clock, CancellationToken ct) =>
+            UploadEvidence(body, http, store, clock, ct));
+
+        api.MapGet("/evidence/{id}/content", (string id, HttpContext http, PlatformFeatureStore store, CancellationToken ct) =>
+            GetEvidenceContent(id, http, store, ct));
+
+        api.MapGet("/audit/export", (string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+            ExportAudit(tenantId, http, svc, ct));
+    }
+
+    public static async Task<IResult> AcceptAsync(string id, HttpContext http, WorkItemService svc, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is not { } actor)
         {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
+            return Results.Unauthorized();
+        }
 
-            if (!Auth.HasRole(http, "AgentCatalogManager"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
+        if (!Auth.HasRole(http, "DeliverableAcceptor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
 
-            var entry = store.FindAgent(id);
-            if (entry is null)
-            {
-                return Results.NotFound();
-            }
+        return await TransitionAsync(id, http, svc, (uid, version) =>
+            svc.TransitionAsync(uid, WorkItemTrigger.Accept, version, actor, null, ct)).ConfigureAwait(false);
+    }
 
-            if (string.IsNullOrWhiteSpace(body.Status) ||
-                !AgentTransitions.TryGetValue(entry.Status, out var nextStatuses) || !nextStatuses.Contains(body.Status))
-            {
-                return Results.Conflict(new { error = "InvalidStatusTransition", current = entry.Status, requested = body.Status });
-            }
+    public static IResult ListApprovals(string? status, HttpContext http, PlatformFeatureStore store)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
 
-            var updated = entry with { Status = body.Status, UpdatedAt = clock.UtcNow };
-            store.SaveAgent(updated);
-            return Results.Ok(updated);
+        if (!Auth.HasRole(http, "ActionApprover", "Auditor", "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!TryTenant(http, out var tenantId))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var requests = store.ApprovalsFor(tenantId)
+            .Where(x => status is null || x.Status.ToString().Equals(status, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.ExpiresAt)
+            .Select(ToSummary);
+        return Results.Ok(requests);
+    }
+
+    public static IResult CreateApproval(CreateApprovalRequest body, HttpContext http, PlatformFeatureStore store, IClock clock)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "WorkRequester", "AgentOperator"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!TryTenant(http, out var tenantId))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (body.EligibleApprovers is not { Count: > 0 } || body.ExpiresAt <= clock.UtcNow ||
+            body.ExpiresAt > clock.UtcNow.AddDays(30) || string.IsNullOrWhiteSpace(body.ActionType) ||
+            string.IsNullOrWhiteSpace(body.TargetResource))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["request"] = ["Approvers, action, target and expiry within 30 days are required."] });
+        }
+
+        var approval = new ApprovalRequest(Ulid.New(clock.UtcNow), body.Type, actor.Id, body.ActionType,
+            body.TargetResource, body.NormalizedArguments ?? "{}", body.EligibleApprovers, body.ExpiresAt, body.PolicyReason ?? "Manual review.");
+        store.AddApproval(approval, tenantId);
+        return Results.Created($"/api/v1/approvals/{approval.Id}", ToSummary(approval));
+    }
+
+    public static IResult ResolveApproval(string id, ResolveApprovalRequest body, HttpContext http, PlatformFeatureStore store, IClock clock)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ActionApprover", "DeliverableAcceptor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (string.Equals(actor.Id, AgentPlatform.Orchestration.Durable.WorkItemOrchestrator.AutopilotApproverId, StringComparison.Ordinal))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!TryTenant(http, out var tenantId))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var approval = store.FindApproval(id, tenantId);
+        if (approval is null)
+        {
+            return Results.NotFound();
+        }
+
+        if (!Enum.TryParse<ApprovalStatus>(body.Decision, true, out var decision) ||
+            decision is not (ApprovalStatus.Approved or ApprovalStatus.Rejected or ApprovalStatus.RevisionRequested))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["decision"] = ["Decision must be Approved, Rejected, or RevisionRequested."] });
+        }
+
+        var result = approval.Resolve(actor.Id, decision, body.Comment, body.Version, clock.UtcNow, DefaultPolicyDecisionPoint.Version);
+        if (result.IsSuccess)
+        {
+            store.PersistApproval(approval);
+        }
+        return result.IsSuccess ? Results.Ok(ToSummary(approval)) : Problems.From(result.Error!);
+    }
+
+    public static IResult ListAgents(HttpContext http, PlatformFeatureStore store)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "AgentOperator", "ProjectManager", "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        return Results.Ok(store.Agents);
+    }
+
+    public static IResult CreateAgent(CreateAgentRequest body, HttpContext http, PlatformFeatureStore store, IClock clock)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "AgentCatalogManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (string.IsNullOrWhiteSpace(body.Name) || string.IsNullOrWhiteSpace(body.Version) || string.IsNullOrWhiteSpace(body.Description))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["agent"] = ["Name, version, and description are required."] });
+        }
+
+        var entry = new AgentCatalogEntry(Ulid.New(clock.UtcNow).ToString(), body.Name.Trim(), body.Description.Trim(),
+            body.Version.Trim(), actor.Id, "Draft", clock.UtcNow);
+        store.SaveAgent(entry);
+        return Results.Created($"/api/v1/agents/{entry.Id}", entry);
+    }
+
+    public static IResult SetAgentStatus(string id, AgentStatusRequest body, HttpContext http, PlatformFeatureStore store, IClock clock)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "AgentCatalogManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var entry = store.FindAgent(id);
+        if (entry is null)
+        {
+            return Results.NotFound();
+        }
+
+        if (string.IsNullOrWhiteSpace(body.Status) ||
+            !AgentTransitions.TryGetValue(entry.Status, out var nextStatuses) || !nextStatuses.Contains(body.Status))
+        {
+            return Results.Conflict(new { error = "InvalidStatusTransition", current = entry.Status, requested = body.Status });
+        }
+
+        var updated = entry with { Status = body.Status, UpdatedAt = clock.UtcNow };
+        store.SaveAgent(updated);
+        return Results.Ok(updated);
+    }
+
+    public static async Task<IResult> GetDashboard(string projectId, string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Ulid.TryParse(projectId, out var projectUlid))
+        {
+            return Results.NotFound();
+        }
+
+        if (!Auth.TryGetTenant(http, tenantId, out var scopedTenant))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var items = (await svc.ListAsync(scopedTenant, ct).ConfigureAwait(false)).Where(x => x.ProjectId == projectUlid).ToList();
+        return Results.Ok(new
+        {
+            projectId,
+            total = items.Count,
+            byState = items.GroupBy(x => x.State.ToString()).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal),
+            workItems = items.Select(WorkItemDto.From),
         });
+    }
 
-        api.MapGet("/projects/{projectId}/dashboard", async (string projectId, string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+    public static IResult ListEvidence(HttpContext http, PlatformFeatureStore store)
+    {
+        if (Auth.Resolve(http) is null)
         {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
+            return Results.Unauthorized();
+        }
 
-            if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (!Ulid.TryParse(projectId, out var projectUlid))
-            {
-                return Results.NotFound();
-            }
-
-            if (!Auth.TryGetTenant(http, tenantId, out var scopedTenant))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            var items = (await svc.ListAsync(scopedTenant, ct).ConfigureAwait(false)).Where(x => x.ProjectId == projectUlid).ToList();
-            return Results.Ok(new
-            {
-                projectId,
-                total = items.Count,
-                byState = items.GroupBy(x => x.State.ToString()).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal),
-                workItems = items.Select(WorkItemDto.From),
-            });
-        });
-
-        api.MapGet("/evidence", (HttpContext http, PlatformFeatureStore store) =>
+        if (!Auth.HasRole(http, "Auditor", "DeliverableAcceptor", "ProjectManager"))
         {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
 
-            if (!Auth.HasRole(http, "Auditor", "DeliverableAcceptor", "ProjectManager"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (!TryTenant(http, out var tenantId))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            return Results.Ok(store.EvidenceFor(tenantId));
-        });
-
-        api.MapPost("/evidence", async (UploadEvidenceRequest body, HttpContext http, PlatformFeatureStore store, IClock clock, CancellationToken ct) =>
+        if (!TryTenant(http, out var tenantId))
         {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
 
-            if (!Auth.HasRole(http, "AgentOperator", "DeliverableAcceptor"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
+        return Results.Ok(store.EvidenceFor(tenantId));
+    }
 
-            if (!TryTenant(http, out var tenantId))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (string.IsNullOrWhiteSpace(body.Name) || string.IsNullOrWhiteSpace(body.MediaType) ||
-                !MediaTypeHeaderValue.TryParse(body.MediaType, out _) || string.IsNullOrWhiteSpace(body.SourceRef) ||
-                !TryDecode(body.Base64Content, out var content) || content.Length > MaxEvidenceBytes)
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["evidence"] = ["Name, media type, source, and valid base64 content up to 5 MiB are required."] });
-            }
-
-            var evidence = await store.AddEvidenceAsync(tenantId, body.Name, body.MediaType, body.SourceRef, body.Locator, content, clock, ct)
-                .ConfigureAwait(false);
-            return Results.Created($"/api/v1/evidence/{evidence.Id}", evidence);
-        });
-
-        api.MapGet("/evidence/{id}/content", async (string id, HttpContext http, PlatformFeatureStore store, CancellationToken ct) =>
+    public static async Task<IResult> UploadEvidence(UploadEvidenceRequest body, HttpContext http, PlatformFeatureStore store, IClock clock, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
         {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
+            return Results.Unauthorized();
+        }
 
-            if (!Auth.HasRole(http, "Auditor", "DeliverableAcceptor"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            if (!TryTenant(http, out var tenantId))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            var item = store.EvidenceFor(tenantId).FirstOrDefault(e => e.Id == id);
-            var bytes = await store.GetEvidenceAsync(id, tenantId, ct).ConfigureAwait(false);
-            return bytes is null || item is null
-                ? Results.NotFound()
-                : Results.File(bytes, item.MediaType, fileDownloadName: $"{item.Id}.bin");
-        });
-
-        api.MapGet("/audit/export", async (string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
+        if (!Auth.HasRole(http, "AgentOperator", "DeliverableAcceptor"))
         {
-            if (Auth.Resolve(http) is null)
-            {
-                return Results.Unauthorized();
-            }
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
 
-            if (!Auth.HasRole(http, "Auditor"))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
+        if (!TryTenant(http, out var tenantId))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
 
-            if (!Auth.TryGetTenant(http, tenantId, out var scopedTenant))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
+        if (string.IsNullOrWhiteSpace(body.Name) || string.IsNullOrWhiteSpace(body.MediaType) ||
+            !MediaTypeHeaderValue.TryParse(body.MediaType, out _) || string.IsNullOrWhiteSpace(body.SourceRef) ||
+            !TryDecode(body.Base64Content, out var content) || content.Length > MaxEvidenceBytes)
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["evidence"] = ["Name, media type, source, and valid base64 content up to 5 MiB are required."] });
+        }
 
-            var rows = new List<string> { "work_item_id,from,to,trigger,actor_id,occurred_at,reason" };
-            foreach (var item in await svc.ListAsync(scopedTenant, ct).ConfigureAwait(false))
+        var evidence = await store.AddEvidenceAsync(tenantId, body.Name, body.MediaType, body.SourceRef, body.Locator, content, clock, ct)
+            .ConfigureAwait(false);
+        return Results.Created($"/api/v1/evidence/{evidence.Id}", evidence);
+    }
+
+    public static async Task<IResult> GetEvidenceContent(string id, HttpContext http, PlatformFeatureStore store, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "Auditor", "DeliverableAcceptor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!TryTenant(http, out var tenantId))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var item = store.EvidenceFor(tenantId).FirstOrDefault(e => e.Id == id);
+        var bytes = await store.GetEvidenceAsync(id, tenantId, ct).ConfigureAwait(false);
+        return bytes is null || item is null
+            ? Results.NotFound()
+            : Results.File(bytes, item.MediaType, fileDownloadName: $"{item.Id}.bin");
+    }
+
+    public static async Task<IResult> ExportAudit(string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        if (!Auth.TryGetTenant(http, tenantId, out var scopedTenant))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var rows = new List<string> { "work_item_id,from,to,trigger,actor_id,occurred_at,reason" };
+        foreach (var item in await svc.ListAsync(scopedTenant, ct).ConfigureAwait(false))
+        {
+            foreach (var entry in await svc.TimelineAsync(item.Id, ct).ConfigureAwait(false))
             {
-                foreach (var entry in await svc.TimelineAsync(item.Id, ct).ConfigureAwait(false))
+                rows.Add(string.Join(',', new[]
                 {
-                    rows.Add(string.Join(',', new[]
-                    {
-                        Csv(item.Id.ToString()), Csv(entry.From.ToString()), Csv(entry.To.ToString()), Csv(entry.Trigger.ToString()),
-                        Csv(entry.ActorId), Csv(entry.At.ToString("O", CultureInfo.InvariantCulture)), Csv(entry.Reason ?? string.Empty),
-                    }));
-                }
+                    Csv(item.Id.ToString()), Csv(entry.From.ToString()), Csv(entry.To.ToString()), Csv(entry.Trigger.ToString()),
+                    Csv(entry.ActorId), Csv(entry.At.ToString("O", CultureInfo.InvariantCulture)), Csv(entry.Reason ?? string.Empty),
+                }));
             }
+        }
 
-            return Results.File(Encoding.UTF8.GetBytes(string.Join('\n', rows)), "text/csv", "audit-export.csv");
-        });
+        return Results.File(Encoding.UTF8.GetBytes(string.Join('\n', rows)), "text/csv", "audit-export.csv");
+    }
+
+    public static IResult GetAutopilot(HttpContext http, AutopilotService autopilot)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ActionApprover", "PlanApprover", "Auditor"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        return Results.Ok(new { enabled = autopilot.Enabled });
+    }
+
+    public static IResult SetAutopilot(AutopilotToggle body, HttpContext http, AutopilotService autopilot)
+    {
+        if (Auth.Resolve(http) is not { } actor)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ActionApprover", "PlanApprover"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        autopilot.Set(body.Enabled);
+        return Results.Ok(new { enabled = autopilot.Enabled, setBy = actor.Id });
     }
 
     private static async Task<IResult> TransitionAsync(

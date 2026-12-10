@@ -50,7 +50,7 @@ public static class OrchestrationEndpoints
         api.MapPost("/work-items/{id}/orchestration/resume", ResumeAsync);
     }
 
-    private static async Task<IResult> RunAsync(
+    internal static async Task<IResult> RunAsync(
         string id, OrchestrationRunRequest body, HttpContext http, WorkItemService service, IServiceProvider services,
         OrchestrationExecutionCoordinator coordinator,
         OrchestrationRunStore runStore,
@@ -279,7 +279,7 @@ public static class OrchestrationEndpoints
         };
     }
 
-    private static async Task<IResult> GetRunAsync(
+    internal static async Task<IResult> GetRunAsync(
         string id, HttpContext http, WorkItemService service, OrchestrationRunStore runStore, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
@@ -302,7 +302,7 @@ public static class OrchestrationEndpoints
         return run is null ? Results.NotFound() : Results.Ok(RunResponse(item, run));
     }
 
-    private static async Task<IResult> GetDeliverableAsync(
+    internal static async Task<IResult> GetDeliverableAsync(
         string id, string name, HttpContext http, WorkItemService service, OrchestrationRunStore runStore,
         IArtifactStore artifactStore, CancellationToken cancellationToken)
     {
@@ -331,7 +331,7 @@ public static class OrchestrationEndpoints
             : Results.File(content, deliverable.MediaType, deliverable.Name);
     }
 
-    private static async Task<IResult> GetApproval(
+    internal static async Task<IResult> GetApproval(
         string id, HttpContext http, WorkItemService service, IApprovalStore approvals, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
@@ -357,7 +357,7 @@ public static class OrchestrationEndpoints
     }
 
     /// <summary>Every orchestrator gate approval across work items, so the approvals queue shows agent gates alongside platform approvals.</summary>
-    private static async Task<IResult> ListOrchestrationApprovalsAsync(
+    internal static async Task<IResult> ListOrchestrationApprovalsAsync(
         HttpContext http, WorkItemService service, IApprovalStore approvals, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
@@ -397,7 +397,7 @@ public static class OrchestrationEndpoints
         return Results.Ok(results);
     }
 
-    private static async Task<IResult> ResolveApprovalAsync(
+    internal static async Task<IResult> ResolveApprovalAsync(
         string id, ResolveOrchestrationApprovalRequest body, HttpContext http, WorkItemService service,
         IServiceProvider services, IClock clock, CancellationToken cancellationToken)
     {
@@ -476,7 +476,7 @@ public static class OrchestrationEndpoints
     }
 
     /// <summary>Re-drives a suspended run by replaying the journaled orchestration definition; used after an approval decision so agents continue without a second orchestrate call.</summary>
-    private static async Task<IResult> ResumeAsync(
+    internal static async Task<IResult> ResumeAsync(
         string id, HttpContext http, WorkItemService service, IServiceProvider services,
         OrchestrationExecutionCoordinator coordinator, OrchestrationRunStore runStore,
         IConfiguration configuration, IClock clock, CancellationToken cancellationToken)
