@@ -21,6 +21,10 @@ public static class ProjectOrchestrationEndpoints
 {
     private static readonly Actor PlatformActor = new("platform-orchestrator", ActorKind.System);
 
+    private static readonly Action<ILogger, Exception?> LogDesignDocsFailed = LoggerMessage.Define(
+        LogLevel.Warning, new EventId(1, "DesignDocsMaterializationFailed"),
+        "Design document materialisation failed for project run.");
+
     public static void Map(RouteGroupBuilder api) => api.MapPost("/projects/{projectId}/orchestrate", RunAsync);
 
     internal static async Task<IResult> RunAsync(
@@ -163,6 +167,22 @@ public static class ProjectOrchestrationEndpoints
             services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>(),
             services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
+
+        // Design documents (solution-architect, software-architect, lead-ui-designer) are
+        // best-effort: materialise them after the run so a materialisation failure never
+        // fails the run that produced them.
+        var designDocs = services.GetService<AgentPlatform.ControlPlane.Api.DesignDocs.DesignDocMaterializer>();
+        if (designDocs is not null)
+        {
+            try
+            {
+                await designDocs.MaterializeProjectDocsAsync(project, summary, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogDesignDocsFailed(services.GetRequiredService<ILoggerFactory>().CreateLogger("DesignDocs"), ex);
+            }
+        }
         return (item, summary);
     }
 

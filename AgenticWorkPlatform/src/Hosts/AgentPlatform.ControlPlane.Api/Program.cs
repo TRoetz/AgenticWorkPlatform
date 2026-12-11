@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AgentPlatform.ControlPlane.Api.Auth;
 using AgentPlatform.AgentRuntime.Abstractions;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Governance.Domain;
@@ -95,6 +96,21 @@ builder.Services.AddMcpServer()
     })
     .WithHttpTransport();
 
+// Windshift identity bridge (IDENTITY-AND-AUTHORIZATION.md §3.2, ADR-0005). Standalone mode
+// leaves these registrations inert: the middleware no-ops unless Identity:Mode is 'windshift'.
+builder.Services.Configure<WindshiftOptions>(builder.Configuration.GetSection(WindshiftOptions.SectionName));
+var windshiftOptions = builder.Configuration.GetSection(WindshiftOptions.SectionName).Get<WindshiftOptions>();
+if (windshiftOptions?.IsWindshift == true &&
+    (string.IsNullOrWhiteSpace(windshiftOptions.Windshift.BaseUrl) || string.IsNullOrWhiteSpace(windshiftOptions.Windshift.ServiceToken)))
+{
+    throw new InvalidOperationException("Identity:Windshift:BaseUrl and Identity:Windshift:ServiceToken are required when Identity:Mode is 'windshift'.");
+}
+builder.Services.AddHttpClient("windshift");
+builder.Services.AddSingleton<WindshiftIdentityResolver>();
+builder.Services.AddHttpClient("windshift-pages");
+builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.WindshiftPagesClient>();
+builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.DesignDocMaterializer>();
+
 var entraEnabled = builder.Configuration.GetValue<bool>("Auth:Entra:Enabled");
 if (entraEnabled)
 {
@@ -173,6 +189,7 @@ app.UseExceptionHandler(new ExceptionHandlerOptions
 });
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseWindshiftAuthentication();
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -344,7 +361,8 @@ internal static class Auth
 
         var actorId = http.User.FindFirst("oid")?.Value ?? http.User.FindFirst("sub")?.Value ??
             http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        return string.IsNullOrWhiteSpace(actorId) ? null : new Actor(actorId, ActorKind.Human);
+        var kind = http.User.FindFirst("actor_kind")?.Value == "agent" ? ActorKind.Agent : ActorKind.Human;
+        return string.IsNullOrWhiteSpace(actorId) ? null : new Actor(actorId, kind);
     }
 
     public static bool HasRole(HttpContext http, params string[] roles)
