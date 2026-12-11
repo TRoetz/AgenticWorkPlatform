@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentPlatform.IntegrationTests;
@@ -18,14 +20,14 @@ public sealed class WindshiftBridgeTests
     private const string Token = "ws-pat-test-token";
 
     private static WindshiftApiFactory Factory(StubWindshift windshift) =>
-        new windshift;
+        new(windshift);
 
     [Fact]
     public async Task BridgedIdentityGetsMappedRolesAndTenant()
     {
         var windshift = StubWindshift.Default();
         using var factory = Factory(windshift);
-        var client = factory.CreateClient();
+        var client = AuthenticatedClient(factory);
 
         // support-supervisors maps to ActionApprover/DeliverableAcceptor -> autopilot toggle allowed.
         var response = await client.PutAsJsonAsync("/api/v1/autopilot", new { enabled = true });
@@ -35,9 +37,8 @@ public sealed class WindshiftBridgeTests
         (await client.GetAsync("/api/v1/work-items")).StatusCode.Should().Be(HttpStatusCode.OK);
         (await client.GetAsync("/api/v1/work-items?tenantId=other-tenant")).StatusCode.Should().NotBe(HttpStatusCode.OK);
 
-        windshift.ValidateCalls.Should().Be(1);
-        windshift.Paths.Should().Contain(p => p.EndsWith("/api/users/42/permissions"));
-        windshift.Paths.Should().Contain(p => p.EndsWith("/api/users/42/groups"));
+        windshift.IntrospectCalls.Should().Be(1);
+        windshift.Paths.Should().Contain(p => p.EndsWith("/rest/api/v2/auth/introspect", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -75,7 +76,7 @@ public sealed class WindshiftBridgeTests
 
         var response = await client.PutAsJsonAsync("/api/v1/autopilot", new { enabled = true });
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-        windshift.ValidateCalls.Should().Be(0);
+        windshift.IntrospectCalls.Should().Be(0);
     }
 
     [Fact]
@@ -88,7 +89,7 @@ public sealed class WindshiftBridgeTests
         (await client.GetAsync("/api/v1/autopilot")).StatusCode.Should().Be(HttpStatusCode.OK);
         (await client.GetAsync("/api/v1/autopilot")).StatusCode.Should().Be(HttpStatusCode.OK);
 
-        windshift.ValidateCalls.Should().Be(1);
+        windshift.IntrospectCalls.Should().Be(1);
     }
 
     private static HttpClient AuthenticatedClient(WebApplicationFactory<Program> factory)
@@ -113,10 +114,12 @@ public sealed class WindshiftApiFactory(StubWindshift windshift, string mode = "
             .ConfigureTestServices(services => services.AddSingleton<IHttpClientFactory>(windshift));
 }
 
-/// <summary>Stands in for the "windshift" HttpClient: routes by path, counts validate calls.</summary>
+/// <summary>Stands in for the "windshift" HttpClient: routes by path, counts identity calls.</summary>
 public sealed class StubWindshift : IHttpClientFactory
 {
     public int ValidateCalls { get; private set; }
+
+    public int IntrospectCalls { get; private set; }
 
     public List<string> Paths { get; } = [];
 
@@ -141,7 +144,30 @@ public sealed class StubWindshift : IHttpClientFactory
 
             string json;
             HttpStatusCode status;
-            if (path.EndsWith("/api-tokens/validate"))
+            if (path.EndsWith("/rest/api/v2/auth/introspect", StringComparison.Ordinal))
+            {
+                owner.IntrospectCalls++;
+                if (owner.ValidateStatus != HttpStatusCode.OK)
+                {
+                    status = HttpStatusCode.OK;
+                    json = """{"data":{"active":false,"reason":"invalid or expired token","permissions":[],"groups":[]}}""";
+                }
+                else
+                {
+                    using var perms = JsonDocument.Parse(owner.PermissionsJson);
+                    var hasAdmin = perms.RootElement.TryGetProperty("has_system_admin", out var ha) && ha.ValueKind == JsonValueKind.True;
+                    var keys = perms.RootElement.TryGetProperty("global_permissions", out var gp)
+                        ? string.Join(",", gp.EnumerateArray().Select(e => "\"" + e.GetString() + "\""))
+                        : string.Empty;
+                    using var groups = JsonDocument.Parse(owner.GroupsJson);
+                    var groupArray = groups.RootElement.TryGetProperty("groups", out var ga) ? ga.GetRawText() : "[]";
+                    status = HttpStatusCode.OK;
+                    var close = "}}";
+                    json = $$"""{"data":{"active":true,"user_id":42,"username":"alice","is_agent":false,"has_system_admin":{{(hasAdmin ? "true" : "false")}},"permissions":[{{keys}}],"groups":{{groupArray}}{{close}}""";
+                }
+            }
+            else
+            if (path.EndsWith("/api-tokens/validate", StringComparison.Ordinal))
             {
                 owner.ValidateCalls++;
                 status = owner.ValidateStatus;

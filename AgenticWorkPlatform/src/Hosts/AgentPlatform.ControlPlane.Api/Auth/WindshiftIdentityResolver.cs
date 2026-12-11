@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,29 +13,39 @@ using Microsoft.Extensions.Options;
 namespace AgentPlatform.ControlPlane.Api.Auth;
 
 /// <summary>Resolved Windshift principal mapped onto AWP claims.</summary>
-/// <param name="UserId">Windshift user id.</param>
+/// <param name="UserId">Windshift user id — the token's own user (an agent user for crw_ tokens).</param>
 /// <param name="Username">Windshift username.</param>
 /// <param name="IsAgent">True for OAuth-minted (crw_) tokens: Windshift binds those to a per-(client,user) agent user.</param>
 /// <param name="Roles">AWP app roles derived from Windshift permissions and group memberships.</param>
 /// <param name="SystemAdmin">Windshift system.admin, emitted for auditing.</param>
+/// <param name="HumanUserId">Agent callers only: the Windshift user id of the human behind the token (spec §7 OAuth audit attribution), else null.</param>
+/// <param name="HumanUsername">Agent callers only: the username of the human behind the token, else null.</param>
 public sealed record WindshiftPrincipal(
     long UserId,
     string Username,
     bool IsAgent,
     IReadOnlyList<string> Roles,
-    bool SystemAdmin);
+    bool SystemAdmin,
+    long? HumanUserId = null,
+    string? HumanUsername = null);
 
 /// <summary>
-/// Resolves a Windshift bearer token to an AWP principal by composing Windshift's existing
-/// introspection surfaces (IDENTITY-AND-AUTHORIZATION.md §1.6, §2.2 Option A):
-/// validate -> /users/{id}/permissions -> /users/{id}/groups. Fails closed: any transport or
-/// parse error resolves to null, never to a partially-authenticated principal.
+/// Resolves a Windshift bearer token to an AWP principal through the single introspection
+/// surface (design §3.3 item 1): POST /rest/api/v2/auth/introspect on the bearer mount,
+/// authenticated with the service PAT (identity:introspect scope) and carrying the token to
+/// resolve in the body — identity, agent/human linkage, effective permissions and groups in
+/// one call (IDENTITY-AND-AUTHORIZATION.md §1.6, §2.2 Option A). Fails closed: any transport
+/// or parse error resolves to null, never to a partially-authenticated principal.
 /// </summary>
 public sealed class WindshiftIdentityResolver
 {
     private static readonly Action<ILogger, Exception?> LogResolutionFailed = LoggerMessage.Define(
         LogLevel.Warning, new EventId(1, "WindshiftResolutionFailed"),
         "Windshift identity resolution failed; treating token as unauthenticated.");
+
+    private static readonly Action<ILogger, Exception?> LogIntrospectUnavailable = LoggerMessage.Define(
+        LogLevel.Debug, new EventId(2, "WindshiftIntrospectUnavailable"),
+        "Windshift introspection surface unavailable; denying authentication.");
 
     internal static readonly IReadOnlyDictionary<string, string[]> DefaultRoleMap =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
@@ -77,7 +89,7 @@ public sealed class WindshiftIdentityResolver
 
         try
         {
-            var principal = await ResolveUncachedAsync(token, settings, ct);
+            var principal = await TryIntrospectAsync(token, settings, ct);
             if (principal is not null)
             {
                 _cache[cacheKey] = (principal, DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, settings.CacheSeconds)));
@@ -107,6 +119,18 @@ public sealed class WindshiftIdentityResolver
             claims.Add(new Claim("actor_kind", "agent"));
         }
 
+        // Spec §7 (OAuth audit attribution): crw_ access tokens ride on a per-(client,user)
+        // agent user; assert the human behind the token so audit can join agent -> human.
+        if (principal.HumanUserId is long humanUserId)
+        {
+            claims.Add(new Claim("windshift_human_id", humanUserId.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        if (!string.IsNullOrEmpty(principal.HumanUsername))
+        {
+            claims.Add(new Claim("windshift_human", principal.HumanUsername));
+        }
+
         if (principal.SystemAdmin)
         {
             claims.Add(new Claim("windshift_system_admin", "true"));
@@ -116,42 +140,91 @@ public sealed class WindshiftIdentityResolver
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Windshift"));
     }
 
-    private async Task<WindshiftPrincipal?> ResolveUncachedAsync(string token, WindshiftSettings settings, CancellationToken ct)
+    /// <summary>
+    /// Calls the single introspection surface (POST /rest/api/v2/auth/introspect, design
+    /// §3.3 item 1) with the service credential; the token to resolve rides in the body.
+    /// Returns null when the surface is absent (404/405), answers something that is not the
+    /// contract's envelope, is unreachable, or vouches that the token is inactive — every
+    /// one of those denies authentication rather than widening it.
+    /// </summary>
+    private async Task<WindshiftPrincipal?> TryIntrospectAsync(
+        string token, WindshiftSettings settings, CancellationToken ct)
     {
-        var validate = await GetJsonAsync<ValidatePayload>("/api/api-tokens/validate", token, settings, ct);
-        if (validate is null || !validate.Valid)
+        try
         {
+            var client = _httpClientFactory.CreateClient("windshift");
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post, settings.BaseUrl!.TrimEnd('/') + "/rest/api/v2/auth/introspect");
+            request.Headers.Authorization = new("Bearer", settings.ServiceToken);
+            request.Content = JsonContent.Create(new { token });
+            using var response = await client.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                LogIntrospectUnavailable(_logger, new HttpRequestException(
+                    $"introspect answered {(int)response.StatusCode} {response.StatusCode}"));
+                return null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            IntrospectEnvelope envelope;
+            try
+            {
+                envelope = await JsonSerializer.DeserializeAsync<IntrospectEnvelope>(stream, Json, ct)
+                    ?? throw new JsonException("empty introspection envelope");
+            }
+            catch (JsonException)
+            {
+                // Not JSON, or not shaped like the contract (proxy error page, older build):
+                // treat as unavailable.
+                return null;
+            }
+
+            var payload = envelope.Data;
+            if (payload is null || payload.Active is not true)
+            {
+                // The surface vouched that the token is not active: fail closed.
+                return null;
+            }
+
+            if (payload.UserId is not long userId)
+            {
+                // An active token without a user id is unusable; refuse rather than guess.
+                return null;
+            }
+
+            var username = payload.Username ?? $"user-{userId}";
+            // Trust Windshift's is_agent, keeping the crw_ prefix heuristic as a belt-and-braces.
+            var isAgent = payload.IsAgent || token.StartsWith("crw_", StringComparison.Ordinal);
+
+            var keys = new List<string>(payload.Permissions ?? []);
+            if (payload.HasSystemAdmin && !keys.Contains("system.admin", StringComparer.OrdinalIgnoreCase))
+            {
+                keys.Add("system.admin");
+            }
+
+            if (payload.Groups is { Count: > 0 })
+            {
+                keys.AddRange(payload.Groups.Select(g => g.Name));
+            }
+
+            // on_behalf_of carries the human behind an agent user (oauth_refresh_tokens join,
+            // spec §1.4 caveat / §7 audit attribution); null for direct callers.
+            var human = payload.OnBehalfOf;
+            return new WindshiftPrincipal(
+                userId,
+                username,
+                isAgent,
+                MapRoles(keys),
+                payload.HasSystemAdmin,
+                human?.UserId,
+                human?.Username);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Unreachable or broken introspection surface: deny, never fall through.
+            LogResolutionFailed(_logger, ex);
             return null;
         }
-
-        long userId = validate.UserId;
-        var username = validate.Username ?? $"user-{userId}";
-        // crw_ access tokens are bound to a per-(client,user) agent user (spec §1.4 caveat).
-        var isAgent = token.StartsWith("crw_", StringComparison.Ordinal) ||
-            string.Equals(validate.AuthMethod, "oauth", StringComparison.OrdinalIgnoreCase);
-
-        var perms = await GetJsonAsync<PermissionsPayload>($"/api/users/{userId}/permissions", settings.ServiceToken!, settings, ct);
-        var groups = await GetJsonAsync<GroupsPayload>($"/api/users/{userId}/groups", settings.ServiceToken!, settings, ct);
-        if (perms is null || groups is null)
-        {
-            // The service credential cannot see this user's grants; refuse rather than
-            // authenticate someone whose authorization we could not read.
-            return null;
-        }
-
-        var keys = new List<string>(perms.GlobalPermissions ?? []);
-
-        if (perms.HasSystemAdmin && !keys.Contains("system.admin", StringComparer.OrdinalIgnoreCase))
-        {
-            keys.Add("system.admin");
-        }
-
-        if (groups.Groups is { Count: > 0 })
-        {
-            keys.AddRange(groups.Groups.Select(g => g.Name));
-        }
-
-        return new WindshiftPrincipal(userId, username, isAgent, MapRoles(keys), perms.HasSystemAdmin);
     }
 
     private string[] MapRoles(IEnumerable<string> keys)
@@ -165,37 +238,26 @@ public sealed class WindshiftIdentityResolver
         return keys.Where(map.ContainsKey).SelectMany(key => map[key]).Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private async Task<T?> GetJsonAsync<T>(string path, string bearerToken, WindshiftSettings settings, CancellationToken ct)
-        where T : class
-    {
-        var client = _httpClientFactory.CreateClient("windshift");
-        using var request = new HttpRequestMessage(HttpMethod.Get, settings.BaseUrl!.TrimEnd('/') + path);
-        request.Headers.Authorization = new("Bearer", bearerToken);
-        using var response = await client.SendAsync(request, ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            return null;
-        }
-
-        await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        return await JsonSerializer.DeserializeAsync<T>(stream, Json, ct);
-    }
-
     private static string Hash(string token) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    private sealed record ValidatePayload(
-        [property: JsonPropertyName("valid")] bool Valid,
-        [property: JsonPropertyName("user_id")] long UserId,
+    private sealed record IntrospectEnvelope(
+        [property: JsonPropertyName("data")] IntrospectPayload? Data);
+
+    private sealed record IntrospectPayload(
+        [property: JsonPropertyName("active")] bool? Active,
+        [property: JsonPropertyName("user_id")] long? UserId,
         [property: JsonPropertyName("username")] string? Username,
-        [property: JsonPropertyName("auth_method")] string? AuthMethod);
-
-    private sealed record PermissionsPayload(
+        [property: JsonPropertyName("email")] string? Email,
+        [property: JsonPropertyName("is_agent")] bool IsAgent,
         [property: JsonPropertyName("has_system_admin")] bool HasSystemAdmin,
-        [property: JsonPropertyName("global_permissions")] List<string>? GlobalPermissions);
+        [property: JsonPropertyName("permissions")] List<string>? Permissions,
+        [property: JsonPropertyName("groups")] List<GroupEntry>? Groups,
+        [property: JsonPropertyName("on_behalf_of")] OnBehalfOfPayload? OnBehalfOf);
 
-    private sealed record GroupsPayload(
-        [property: JsonPropertyName("groups")] List<GroupEntry>? Groups);
+    private sealed record OnBehalfOfPayload(
+        [property: JsonPropertyName("user_id")] long? UserId,
+        [property: JsonPropertyName("username")] string? Username);
 
     internal sealed record GroupEntry(
         [property: JsonPropertyName("id")] long Id,
