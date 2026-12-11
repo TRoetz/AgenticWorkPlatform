@@ -33,7 +33,8 @@ $children = @()
 function Stop-Children {
     foreach ($proc in $children) {
         if ($proc -and -not $proc.HasExited) {
-            try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
+            # /T kills the whole tree so no grandchild (e.g. a demo) outlives the script.
+            try { taskkill /PID $proc.Id /T /F | Out-Null } catch { }
         }
     }
 }
@@ -73,8 +74,15 @@ if ($Demo) {
 }
 
 Write-Host "== Starting Control Plane API at $Url ==" -ForegroundColor Cyan
+$port = [int]([regex]::Match($Url, ':(\d+)').Captures[0].Groups[1].Value)
+$holder = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($holder) { throw "Port $port is already in use by PID $($holder.OwningProcess); stop it first." }
+$apiExe = Join-Path $PSScriptRoot "src/Hosts/AgentPlatform.ControlPlane.Api/bin/Release/net10.0/AgentPlatform.ControlPlane.Api.exe"
+if (-not (Test-Path $apiExe)) { throw "Built app not found: $apiExe. Run once without -SkipBuild." }
 $apiLog = Join-Path $logDir "api.log"
-$api = Start-Process -PassThru -FilePath "dotnet" -ArgumentList @("run", "--configuration", "Release", "--no-build", "--project", "src/Hosts/AgentPlatform.ControlPlane.Api") `
+# Launch the built app directly: `dotnet run` would wrap it in a muxer process whose
+# lifetime diverges from the server's, orphaning the real listener on teardown.
+$api = Start-Process -PassThru -FilePath $apiExe -WorkingDirectory (Join-Path $PSScriptRoot "src/Hosts/AgentPlatform.ControlPlane.Api") `
     -RedirectStandardOutput $apiLog -RedirectStandardError (Join-Path $logDir "api.err.log")
 $children += $api
 
