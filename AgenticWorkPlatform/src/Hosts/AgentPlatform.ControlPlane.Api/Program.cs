@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AgentPlatform.ControlPlane.Api.AgentCatalog;
 using AgentPlatform.ControlPlane.Api.Auth;
 using AgentPlatform.AgentRuntime.Abstractions;
 using AgentPlatform.Evidence.Domain;
@@ -30,6 +31,13 @@ var platformDataDir = builder.Configuration["Platform:DataDirectory"]
 builder.Services.AddSingleton<IDurableJournal>(new FileDurableJournal(Path.Combine(platformDataDir, "journal")));
 builder.Services.AddSingleton<IApprovalStore>(new FileApprovalStore(Path.Combine(platformDataDir, "approvals")));
 builder.Services.AddSingleton<IArtifactStore>(new FileArtifactStore(Path.Combine(platformDataDir, "artifacts")));
+var agentCatalog = new AgentCatalogStore(platformDataDir);
+builder.Services.AddSingleton(agentCatalog);
+// Ai:AgentInstructions seeds the catalog for keys it does not define yet, so config-
+// defined personas are listable and editable through the agents API. The catalog is
+// the live store — crew syncs its roles into it — config is only the bootstrap.
+agentCatalog.SeedFromConfig(builder.Configuration.GetSection("Ai:AgentInstructions")
+    .GetChildren().Select(child => new KeyValuePair<string, string>(child.Key, child.Value ?? string.Empty)));
 builder.Services.AddSingleton<ToolRegistry>();
 builder.Services.AddSingleton<IPolicyDecisionPoint, DefaultPolicyDecisionPoint>();
 builder.Services.AddSingleton<SideEffectLedger>();
@@ -47,7 +55,7 @@ if (wantFakeRuntime)
 }
 else if (!string.IsNullOrWhiteSpace(aiEndpoint))
 {
-    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, aiEndpoint));
+    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, aiEndpoint, sp.GetRequiredService<AgentCatalogStore>()));
 }
 
 var persistenceProvider = builder.Configuration["Persistence:Provider"] ?? "InMemory";
@@ -256,7 +264,17 @@ api.MapGet("/autopilot", (HttpContext http, AutopilotService autopilot) =>
 
 api.MapPut("/autopilot", (AutopilotToggle body, HttpContext http, AutopilotService autopilot) =>
     PlatformEndpoints.SetAutopilot(body, http, autopilot));
-static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint)
+
+api.MapGet("/agents/definitions", (HttpContext http, AgentCatalogStore store) =>
+    AgentEndpoints.ListAsync(http, store));
+
+api.MapPut("/agents/definitions/{key}", (string key, AgentCatalogUpsertRequest body, HttpContext http, AgentCatalogStore store) =>
+    AgentEndpoints.UpsertAsync(key, body, http, store));
+
+api.MapDelete("/agents/definitions/{key}", (string key, HttpContext http, AgentCatalogStore store) =>
+    AgentEndpoints.DeleteAsync(key, http, store));
+
+static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint, AgentCatalogStore catalog)
 {
     var ai = configuration.GetSection("Ai");
     var model = ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
@@ -280,7 +298,10 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, stri
         instructions[child.Key] = child.Value ?? string.Empty;
     }
 
-    return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(chat, model, definition => instructions.GetValueOrDefault(definition.Name, string.Empty));
+    // Catalog (crew-synced / API-managed) wins over the static config value; config
+    // remains the fallback for catalogs that were never seeded.
+    return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(chat, model, definition =>
+        catalog.InstructionsFor(definition.Name) ?? instructions.GetValueOrDefault(definition.Name, string.Empty));
 }
 
 PlatformEndpoints.Map(api);
