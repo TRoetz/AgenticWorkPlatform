@@ -119,6 +119,14 @@ builder.Services.AddHttpClient("windshift-pages");
 builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.WindshiftPagesClient>();
 builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.DesignDocMaterializer>();
 
+// Workload Authorization Grant (WAG-CONTRACT): with Identity:WorkloadAuthzGrant:Enabled the
+// platform signs WAG assertions for its agent workloads and exchanges them for scoped
+// Windshift access tokens on workload-initiated calls, instead of the shared service PAT.
+builder.Services.Configure<WorkloadAuthzGrantOptions>(builder.Configuration.GetSection(WorkloadAuthzGrantOptions.SectionName));
+builder.Services.AddSingleton(sp => new WorkloadIdentityProvider(Path.Combine(builder.Environment.ContentRootPath, "App_Data")));
+builder.Services.AddHttpClient("windshift-wag");
+builder.Services.AddSingleton<WagTokenBroker>();
+
 var entraEnabled = builder.Configuration.GetValue<bool>("Auth:Entra:Enabled");
 if (entraEnabled)
 {
@@ -191,6 +199,10 @@ openTelemetry.WithLogging(logging =>
 });
 
 var app = builder.Build();
+
+// Generate (or load) the WiP signing key at startup regardless of the WAG flag so provisioning
+// can register this platform against its public JWK set (contract §2).
+app.Services.GetRequiredService<WorkloadIdentityProvider>();
 app.UseExceptionHandler(new ExceptionHandlerOptions
 {
     StatusCodeSelector = exception => exception is BadHttpRequestException ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError,

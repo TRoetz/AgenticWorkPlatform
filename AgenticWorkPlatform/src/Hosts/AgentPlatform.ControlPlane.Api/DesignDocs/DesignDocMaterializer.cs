@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Json;
+using AgentPlatform.ControlPlane.Api.Auth;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Orchestration.Durable;
 using AgentPlatform.WorkManagement.Domain;
+using Microsoft.Extensions.Options;
 
 namespace AgentPlatform.ControlPlane.Api.DesignDocs;
 
@@ -36,6 +38,7 @@ public sealed class DesignDocMaterializer
     private readonly IArtifactStore _artifacts;
     private readonly WindshiftPagesClient _pages;
     private readonly IConfiguration _config;
+    private readonly IOptions<WorkloadAuthzGrantOptions> _wagOptions;
     private readonly ILogger<DesignDocMaterializer> _logger;
     private readonly string _docsRoot;
 
@@ -43,12 +46,14 @@ public sealed class DesignDocMaterializer
         IArtifactStore artifacts,
         WindshiftPagesClient pages,
         IConfiguration config,
+        IOptions<WorkloadAuthzGrantOptions> wagOptions,
         IHostEnvironment environment,
         ILogger<DesignDocMaterializer> logger)
     {
         _artifacts = artifacts;
         _pages = pages;
         _config = config;
+        _wagOptions = wagOptions;
         _logger = logger;
         _docsRoot = config["DesignDocs:Root"] is { Length: > 0 } root
             ? root
@@ -98,7 +103,7 @@ public sealed class DesignDocMaterializer
                 {
                     if (windshift is { } target)
                     {
-                        await _pages.UpsertPageAsync(target, doc, cancellationToken).ConfigureAwait(false);
+                        await _pages.UpsertPageAsync(target with { Profile = package.AgentProfile }, doc, cancellationToken).ConfigureAwait(false);
                     }
                     else
                     {
@@ -117,8 +122,9 @@ public sealed class DesignDocMaterializer
 
     /// <summary>
     /// Resolves the Windshift pages target. Pages are used only when a workspace is explicitly
-    /// configured and the Windshift service credentials are present; otherwise the docs folder
-    /// (standalone) is the destination.
+    /// configured and Windshift is reachable by credential - the service PAT (standalone path)
+    /// or, while the Workload Authorization Grant flag is ON, the per-profile WAG-minted token;
+    /// otherwise the docs folder (standalone) is the destination.
     /// </summary>
     private WindshiftPageTarget? ResolveWindshiftTarget()
     {
@@ -129,10 +135,21 @@ public sealed class DesignDocMaterializer
         }
 
         var baseUrl = _config["Identity:Windshift:BaseUrl"];
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            return null;
+        }
+
+        if (_wagOptions.Value.Enabled)
+        {
+            // The broker mints a per-profile token; the shared service PAT is never consulted.
+            return new WindshiftPageTarget(baseUrl, string.Empty, workspaceId);
+        }
+
         var token = _config["Identity:Windshift:ServiceToken"];
-        return string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)
+        return string.IsNullOrWhiteSpace(token)
             ? null
-            : new WindshiftPageTarget(baseUrl!, token!, workspaceId);
+            : new WindshiftPageTarget(baseUrl, token!, workspaceId);
     }
 
     private static List<DesignDoc> ExtractDocs(byte[] bytes, string packageId)
