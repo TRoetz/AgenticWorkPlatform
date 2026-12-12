@@ -21,7 +21,11 @@ public sealed class WindshiftPagesClient
         _wagBroker = wagBroker;
     }
 
-    public async Task UpsertPageAsync(WindshiftPageTarget target, DesignDoc doc, CancellationToken cancellationToken)
+    /// <summary>
+    /// Creates or updates the page and returns its id (the created page's id is read from the
+    /// create response), so callers can record page links.
+    /// </summary>
+    public async Task<int?> UpsertPageAsync(WindshiftPageTarget target, DesignDoc doc, CancellationToken cancellationToken)
     {
         var http = _httpFactory.CreateClient("windshift-pages");
         var bearer = await ResolveBearerAsync(target, cancellationToken).ConfigureAwait(false);
@@ -29,11 +33,11 @@ public sealed class WindshiftPagesClient
         if (existingId is int pageId)
         {
             await SendAsync(http, target, bearer, HttpMethod.Put, $"/rest/api/v1/workspaces/{target.WorkspaceId}/pages/{pageId}", new { content = doc.Content }, cancellationToken).ConfigureAwait(false);
+            return pageId;
         }
-        else
-        {
-            await SendAsync(http, target, bearer, HttpMethod.Post, $"/rest/api/v1/workspaces/{target.WorkspaceId}/pages", new { title = doc.Title, content = doc.Content }, cancellationToken).ConfigureAwait(false);
-        }
+
+        var createdJson = await SendAsync(http, target, bearer, HttpMethod.Post, $"/rest/api/v1/workspaces/{target.WorkspaceId}/pages", new { title = doc.Title, content = doc.Content }, cancellationToken).ConfigureAwait(false);
+        return TryParsePageId(createdJson);
     }
 
     /// <summary>
@@ -87,13 +91,36 @@ public sealed class WindshiftPagesClient
         return null;
     }
 
-    private static async Task SendAsync(HttpClient http, WindshiftPageTarget target, string bearer, HttpMethod method, string path, object body, CancellationToken cancellationToken)
+    private static async Task<string> SendAsync(HttpClient http, WindshiftPageTarget target, string bearer, HttpMethod method, string path, object body, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(method, $"{target.BaseUrl}{path}");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
         using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static int? TryParsePageId(string? responseBody)
+    {
+        if (string.IsNullOrWhiteSpace(responseBody))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var parsed = JsonDocument.Parse(responseBody);
+            return parsed.RootElement.ValueKind is JsonValueKind.Object &&
+                parsed.RootElement.TryGetProperty("id", out var id) &&
+                id.ValueKind is JsonValueKind.Number
+                ? id.GetInt32()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 }
 

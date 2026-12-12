@@ -757,3 +757,171 @@ tbody tr:last-child td {
 .chk input {
   accent-color: var(--accent);
 }
+
+/* Planning discovery */
+.stage-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.stage-step {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.82rem;
+  padding: 0.4rem 0.7rem;
+}
+
+.stage-step .stage-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  font-size: 0.75rem;
+  flex: none;
+}
+
+.stage-step.current {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.stage-step.current .stage-num {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.stage-step.done {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+}
+
+.stage-step.done .stage-num {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.proposal-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  padding: 0.9rem;
+  margin-bottom: 0.9rem;
+}
+
+.proposal-card:last-child {
+  margin-bottom: 0;
+}
+
+.proposal-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.7rem;
+}
+
+.proposal-head .form-row {
+  margin-left: auto;
+}
+
+.proposal-item {
+  border-top: 1px solid var(--border-soft);
+  margin-top: 0.7rem;
+  padding-top: 0.7rem;
+}
+
+.proposal-item-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.4rem;
+}
+
+.proposal-item-head .form-row {
+  margin-left: auto;
+}
+
+.item-body {
+  margin: 0;
+  padding: 0.6rem 0.8rem;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  font-family: "Cascadia Code", ui-monospace, Consolas, monospace;
+  font-size: 0.8em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.proposal-questions {
+  border-top: 1px solid var(--border-soft);
+  margin-top: 0.7rem;
+  padding-top: 0.7rem;
+  font-size: 0.9rem;
+}
+
+.proposal-questions ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.1rem;
+  color: var(--warning);
+}
+
+.proposal-compose {
+  border-top: 1px dashed var(--border);
+  margin-top: 0.8rem;
+  padding-top: 0.7rem;
+}
+
+.proposal-compose label {
+  display: block;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  margin-bottom: 0.3rem;
+}
+
+.proposal-compose select {
+  margin-bottom: 0.4rem;
+}
+
+.proposal-compose textarea {
+  width: 100%;
+  min-height: 4.5rem;
+}
+
+.proposal-compose .form-actions {
+  margin-top: 0.6rem;
+}
+
+.attach-list {
+  margin: 0 0 0.8rem;
+  padding-left: 1.1rem;
+  font-size: 0.9rem;
+}
+
+.attach-upload {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 0.8rem;
+}
+
+.attach-upload input[type='file'] {
+  flex: 1 1 100%;
+}

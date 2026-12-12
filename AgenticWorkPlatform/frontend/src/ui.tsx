@@ -4,8 +4,11 @@ export function badgeClass(state: string): string {
   switch (state) {
     case 'Completed':
     case 'Accepted':
+    case 'accepted':
     case 'Approved':
     case 'Succeeded':
+    case 'complete':
+    case 'finalized':
       return 'badge-success';
     case 'Failed':
     case 'Rejected':
@@ -14,6 +17,7 @@ export function badgeClass(state: string): string {
       return 'badge-error';
     case 'Running':
     case 'Active':
+    case 'active':
       return 'badge-running';
     case 'Cancelled':
     case 'Retired':

@@ -6,6 +6,8 @@ import AgentsPage from './pages/Agents';
 import ApprovalsPage from './pages/Approvals';
 import DashboardPage from './pages/Dashboard';
 import EvidencePage from './pages/Evidence';
+import PlanningPage from './pages/Planning';
+import PlanningSessionPage from './pages/PlanningSession';
 import ProjectDetailPage from './pages/ProjectDetail';
 import ProjectsPage from './pages/Projects';
 import WorkItemPage from './pages/WorkItem';
@@ -23,6 +25,7 @@ const ICONS: Record<string, string> = {
   approvals: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z M9 12l2 2 4-4',
   evidence: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8',
   workflows: 'M3 3h6v6H3z M15 15h6v6h-6z M9 6h6a3 3 0 0 1 3 3v6',
+  planning: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 13h6M9 17h4',
 };
 
 function Icon({ name }: { name: string }) {
@@ -51,6 +54,7 @@ function Sidebar() {
       <nav className="nav">
         <NavLink to="/" end><Icon name="dashboard" /> Dashboard</NavLink>
         <NavLink to="/projects"><Icon name="folder" /> Projects</NavLink>
+        <NavLink to="/planning"><Icon name="planning" /> Planning</NavLink>
         <NavLink to="/agents"><Icon name="agents" /> Agents</NavLink>
         <NavLink to="/approvals"><Icon name="approvals" /> Approvals</NavLink>
         <NavLink to="/evidence"><Icon name="evidence" /> Evidence</NavLink>
@@ -97,6 +101,8 @@ const TITLES: Array<[RegExp, string]> = [
   [/^\/$/, 'Dashboard'],
   [/^\/projects\/[^/]+$/, 'Project'],
   [/^\/projects/, 'Projects'],
+  [/^\/planning\/[^/]+$/, 'Planning session'],
+  [/^\/planning/, 'Planning'],
   [/^\/work-items\//, 'Work item'],
   [/^\/agents/, 'Agents'],
   [/^\/approvals/, 'Approvals'],
@@ -129,6 +135,8 @@ function Shell() {
             <Route path="/" element={<DashboardPage />} />
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/:id" element={<ProjectDetailPage />} />
+            <Route path="/planning" element={<PlanningPage />} />
+            <Route path="/planning/:id" element={<PlanningSessionPage />} />
             <Route path="/work-items/:id" element={<WorkItemPage />} />
             <Route path="/agents" element={<AgentsPage />} />
             <Route path="/approvals" element={<ApprovalsPage />} />

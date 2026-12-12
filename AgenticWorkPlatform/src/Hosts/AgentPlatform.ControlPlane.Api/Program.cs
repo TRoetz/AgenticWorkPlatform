@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgentPlatform.ControlPlane.Api.AgentCatalog;
 using AgentPlatform.ControlPlane.Api.Auth;
+using AgentPlatform.ControlPlane.Api.Planning;
 using AgentPlatform.AgentRuntime.Abstractions;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Governance.Domain;
@@ -118,6 +119,13 @@ builder.Services.AddSingleton<WindshiftIdentityResolver>();
 builder.Services.AddHttpClient("windshift-pages");
 builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.WindshiftPagesClient>();
 builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.DesignDocMaterializer>();
+
+// Planning discovery loop (PLANNING-CONTRACT.md): file-backed sessions under the platform data
+// directory. The facilitator runtime is the scripted one unless a live Ai:Endpoint and a real
+// (non-fake) runtime are configured — Development and tests always get deterministic proposals.
+builder.Services.AddSingleton(new PlanningSessionStore(Path.Combine(platformDataDir, "planning")));
+builder.Services.AddSingleton<IDiscoveryRuntime>(sp => CreateDiscoveryRuntime(builder.Configuration, wantFakeRuntime, aiEndpoint, sp));
+builder.Services.AddSingleton<PlanningSessionService>();
 
 // Workload Authorization Grant (WAG-CONTRACT): with Identity:WorkloadAuthzGrant:Enabled the
 // platform signs WAG assertions for its agent workloads and exchanges them for scoped
@@ -316,10 +324,45 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, stri
         catalog.InstructionsFor(definition.Name) ?? instructions.GetValueOrDefault(definition.Name, string.Empty));
 }
 
+static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bool fakeRuntime, string? aiEndpoint, IServiceProvider services)
+{
+    var forced = string.Equals(configuration["Planning:Runtime"], "scripted", StringComparison.OrdinalIgnoreCase);
+    if (forced || fakeRuntime || string.IsNullOrWhiteSpace(aiEndpoint))
+    {
+        return new ScriptedDiscoveryRuntime();
+    }
+
+    var ai = configuration.GetSection("Ai");
+    var model = ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
+    var keyVariable = ai["ApiKeyEnvironmentVariable"] ?? "OPENAI_API_KEY";
+    var apiKey = Environment.GetEnvironmentVariable(keyVariable);
+    if (string.IsNullOrWhiteSpace(apiKey))
+    {
+        throw new InvalidOperationException($"Set the '{keyVariable}' environment variable to use a live AI endpoint.");
+    }
+
+    var options = new OpenAI.OpenAIClientOptions
+    {
+        Endpoint = new Uri(aiEndpoint),
+        // Local inference servers under load can exceed the 100s client default; make the request timeout explicit.
+        NetworkTimeout = TimeSpan.FromSeconds(ai.GetValue("TimeoutSeconds", 600)),
+    };
+    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(apiKey), options).AsIChatClient();
+
+    // Catalog (crew-synced / API-managed) wins over the static config value; config
+    // remains the fallback for catalogs that were never seeded.
+    var persona = services.GetRequiredService<AgentCatalogStore>().InstructionsFor("solution-architect")
+        ?? configuration["Ai:AgentInstructions:solution-architect"]
+        ?? string.Empty;
+    var visionEnabled = !string.Equals(configuration["Planning:Vision"], "off", StringComparison.OrdinalIgnoreCase);
+    return new MafDiscoveryRuntime(chat, model, persona, services.GetRequiredService<PlanningSessionStore>(), services.GetRequiredService<ILogger<MafDiscoveryRuntime>>(), visionEnabled);
+}
+
 PlatformEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);
 ProjectEndpoints.Map(api);
+PlanningEndpoints.Map(api);
 StepFlowProxyEndpoints.Map(app);
 await app.RunAsync();
 

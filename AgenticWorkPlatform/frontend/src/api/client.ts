@@ -19,11 +19,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('awp.token');
 
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Actor-Id': actorId,
     'X-Tenant-Id': tenantId,
     ...(init?.headers as Record<string, string>),
   };
+  if (!(init?.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -368,4 +370,118 @@ export async function listFlowExecutions(): Promise<StepFlowExecution[]> {
 
 export async function stopFlowExecution(executionId: string): Promise<void> {
   await sfRequest(`/api/flows/executions/${encodeURIComponent(executionId)}/stop`, { method: 'POST' });
+}
+
+/* Planning discovery mode: solution/project planning sessions (PLANNING-CONTRACT.md) */
+export type PlanningDetail = 'sketch' | 'standard' | 'deep';
+export type PlanningItemKind = 'framing' | 'scenario' | 'constraint' | 'edge' | 'decision' | 'architecture' | 'plan';
+export type PlanningItemStatus = 'proposed' | 'accepted' | 'revised';
+export type PlanningSessionStatus = 'active' | 'awaitingUser' | 'complete' | 'finalized';
+export type PlanningTurnOp = 'start' | 'propose' | 'accept' | 'revise' | 'explain' | 'back' | 'advance' | 'finalize';
+
+export interface PlanningItem {
+  id: string;
+  stage: number;
+  kind: PlanningItemKind;
+  title: string;
+  body: string;
+  status: PlanningItemStatus;
+}
+
+export interface PlanningProposal {
+  id: string;
+  stage: number;
+  items: PlanningItem[];
+  questions: string[];
+  recommendAdvance: boolean;
+}
+
+export interface PlanningTurn {
+  id: string;
+  actor: 'ai' | 'user';
+  op: PlanningTurnOp;
+  itemId?: string;
+  text?: string;
+  proposalId?: string;
+  createdAt: string;
+}
+
+export interface PlanningAttachment {
+  name: string;
+  caption: string;
+  size: number;
+  mediaType: string;
+}
+
+export interface PlanningArtifact {
+  name: string;
+  mediaType: string;
+}
+
+export interface PlanningSession {
+  id: string;
+  title: string;
+  detail: PlanningDetail;
+  stage: number;
+  stageName: string;
+  status: PlanningSessionStatus;
+  items: PlanningItem[];
+  proposals: PlanningProposal[];
+  turns: PlanningTurn[];
+  attachments: PlanningAttachment[];
+  artifacts: PlanningArtifact[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PlanningSessionSummary = Pick<PlanningSession, 'id' | 'title' | 'detail' | 'stage' | 'status' | 'updatedAt'>;
+
+export interface PlanningTurnRequest {
+  op: PlanningTurnOp;
+  itemId?: string;
+  text?: string;
+  proposalId?: string;
+}
+
+export async function createPlanningSession(body: {
+  title: string;
+  detail: PlanningDetail;
+  problemStatement: string;
+}): Promise<PlanningSession> {
+  return request('/planning/sessions', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function listPlanningSessions(): Promise<PlanningSessionSummary[]> {
+  return request('/planning/sessions');
+}
+
+export async function getPlanningSession(id: string): Promise<PlanningSession> {
+  return request(`/planning/sessions/${encodeURIComponent(id)}`);
+}
+
+export async function planningTurn(id: string, body: PlanningTurnRequest): Promise<PlanningSession> {
+  return request(`/planning/sessions/${encodeURIComponent(id)}/turn`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function uploadPlanningAttachment(id: string, file: File, caption: string): Promise<PlanningAttachment> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('caption', caption);
+  return request(`/planning/sessions/${encodeURIComponent(id)}/attachments`, { method: 'POST', body: form });
+}
+
+export function planningAttachmentUrl(id: string, name: string): string {
+  return `${BASE}/planning/sessions/${encodeURIComponent(id)}/attachments/${encodeURIComponent(name)}`;
+}
+
+export async function finalizePlanningSession(id: string): Promise<PlanningSession> {
+  return request(`/planning/sessions/${encodeURIComponent(id)}/finalize`, { method: 'POST' });
+}
+
+export async function listPlanningArtifacts(id: string): Promise<PlanningArtifact[]> {
+  return request(`/planning/sessions/${encodeURIComponent(id)}/artifacts`);
+}
+
+export function planningArtifactUrl(id: string, name: string): string {
+  return `${BASE}/planning/sessions/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`;
 }
