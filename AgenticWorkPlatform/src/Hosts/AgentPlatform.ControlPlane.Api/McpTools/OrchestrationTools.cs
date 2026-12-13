@@ -20,6 +20,13 @@ public sealed class OrchestrationTools(IServiceProvider services, IHttpContextAc
         using var scope = services.CreateScope();
         var sp = scope.ServiceProvider;
         var http = McpResults.NewContext(sp, RequireIncoming());
+        // Orchestration is concurrency-checked like the REST route; attach the
+        // item's current ETag so MCP callers don't have to round-trip a version.
+        var item = await sp.GetRequiredService<WorkItemService>().GetAsync(Ulid.Parse(workItemId), CancellationToken.None);
+        if (item is not null)
+        {
+            http.Request.Headers.IfMatch = $"\"{item.RowVersion}\"";
+        }
         var body = new OrchestrationRunRequest(
             args?.Packages?.Select(p => new OrchestrationPackageRequest(
                 p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval)).ToList(),
