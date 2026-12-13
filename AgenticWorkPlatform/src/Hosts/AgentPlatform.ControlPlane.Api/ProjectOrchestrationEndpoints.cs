@@ -71,18 +71,34 @@ public static class ProjectOrchestrationEndpoints
             throw new ProjectRunException(StatusCodes.Status404NotFound, "NotFound", "Project not found.");
         }
 
+        var runRequest = new OrchestrationRunRequest(
+            [.. project.Plan.Packages.Select(p => new OrchestrationPackageRequest(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
+            project.Plan.MaxParallelism, project.MaxTokens, project.MaxCost, project.MaxToolCalls, project.Plan.RequiredDeliverables);
+        return await ExecuteRunAsync(project, runRequest, services, actor, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Executes one orchestrated run for a project: creates the governed work item, advances the state machine,
+    /// journals the run definition and drives the orchestrator. Shared by the HTTP endpoint and the goal driver,
+    /// which supplies its own run request built from the goal's packages.
+    /// </summary>
+    internal static async Task<(WorkItem Item, RunSummary Summary)> ExecuteRunAsync(
+        Project project, OrchestrationRunRequest runRequest, IServiceProvider services, Actor actor, CancellationToken cancellationToken,
+        string? workItemTitle = null, string? workItemObjective = null, IReadOnlyList<string>? acceptanceCriteria = null)
+    {
+        var service = services.GetRequiredService<WorkItemService>();
         var runtime = services.GetService<IPlatformAgentRuntime>()
             ?? throw new ProjectRunException(
                 StatusCodes.Status503ServiceUnavailable, "OrchestrationUnavailable", "No IPlatformAgentRuntime has been configured for this host.");
-
-        // Deterministic work item built from the stored configuration.
-        var objective = string.IsNullOrWhiteSpace(project.Description)
-            ? (project.Plan.Packages.Count > 0 ? project.Plan.Packages[0].Objective : null) ?? project.Name
-            : project.Description;
+        var requiredDeliverables = runRequest.RequiredDeliverables ?? [.. runRequest.Packages!.Select(p => $"{p.Id}.json")];
+        var objective = workItemObjective
+            ?? (string.IsNullOrWhiteSpace(project.Description)
+                ? (project.Plan.Packages.Count > 0 ? project.Plan.Packages[0].Objective : null) ?? project.Name
+                : project.Description);
         var draft = new WorkItemDraft(
-            project.TenantId, $"{project.Name} - agent run", objective,
+            project.TenantId, workItemTitle ?? $"{project.Name} - agent run", objective,
             "All required deliverables produced and validated by the acceptance pipeline.",
-            project.AcceptanceCriteria, actor.Id, ProjectId: project.Id);
+            acceptanceCriteria ?? project.AcceptanceCriteria, actor.Id, ProjectId: project.Id);
 
         var created = await service.CreateAsync(draft, null, cancellationToken).ConfigureAwait(false);
         if (!created.IsSuccess)
@@ -131,10 +147,6 @@ public static class ProjectOrchestrationEndpoints
         item = started.Value!;
 
         // Journal the run definition so later resumes through POST /work-items/{id}/orchestrate match byte-for-byte.
-        var runRequest = new OrchestrationRunRequest(
-            [.. project.Plan.Packages.Select(p => new OrchestrationPackageRequest(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
-            project.Plan.MaxParallelism, project.MaxTokens, project.MaxCost, project.MaxToolCalls, project.Plan.RequiredDeliverables);
-        var requiredDeliverables = runRequest.RequiredDeliverables ?? [.. runRequest.Packages!.Select(p => $"{p.Id}.json")];
         var journal = services.GetRequiredService<IDurableJournal>();
         journal.Put(item.Id.ToString(), "orchestration:definition", JsonSerializer.Serialize(new { body = runRequest, requiredDeliverables }));
 
@@ -156,8 +168,8 @@ public static class ProjectOrchestrationEndpoints
         }
 
         var plan = new WorkPlan(
-            [.. project.Plan.Packages.Select(p => new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
-            project.Plan.MaxParallelism);
+            [.. runRequest.Packages!.Select(p => new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
+            runRequest.MaxParallelism);
         var input = new OrchestrationInput(item, plan, grant,
             new BudgetEnvelope(project.MaxTokens, project.MaxCost, project.MaxToolCalls, maxRetries: 0),
             eligibleApprovers, requiredDeliverables, agentInstructions.Count > 0 ? agentInstructions : null);

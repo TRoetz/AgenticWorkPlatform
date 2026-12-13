@@ -164,6 +164,16 @@ public sealed class PlatformTools(IServiceProvider services, IHttpContextAccesso
             scope.ServiceProvider.GetRequiredService<AutopilotService>()));
     }
 
+    [McpServerTool(Name = "list_project_goals")]
+    [Description("Lists a project's goals as a JSON array of {id, projectId, title, description, successCriteria, status, workItemIds, progress, createdAt, updatedAt}. Goals are what operators set in AWP; the goal driver turns open goals into governed work.")]
+    public async Task<string> ListProjectGoals(string projectId)
+    {
+        using var scope = services.CreateScope();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
+        return await McpResults.ExecuteAsync(http, GoalsEndpoints.ListAsync(projectId, http,
+            scope.ServiceProvider.GetRequiredService<GoalStore>()));
+    }
+
     private HttpContext RequireIncoming() =>
         httpContextAccessor.HttpContext ?? throw new InvalidOperationException("No HTTP context is available for this MCP invocation.");
 }

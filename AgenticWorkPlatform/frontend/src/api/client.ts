@@ -144,6 +144,39 @@ export async function orchestrateProject(id: string): Promise<OrchestrationStatu
   return request(`/projects/${id}/orchestrate`, { method: 'POST' });
 }
 
+export interface ProjectGoalDto {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  successCriteria: string[];
+  status: string;
+  workItemIds: string[];
+  progress: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function listGoals(projectId: string): Promise<ProjectGoalDto[]> {
+  return request(`/projects/${projectId}/goals`);
+}
+
+export async function createGoal(projectId: string, body: { title: string; description?: string; successCriteria?: string[] }): Promise<ProjectGoalDto> {
+  return request(`/projects/${projectId}/goals`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function updateGoal(goalId: string, body: { title?: string; description?: string; successCriteria?: string[]; status?: string }): Promise<ProjectGoalDto> {
+  return request(`/goals/${goalId}`, { method: 'PUT', body: JSON.stringify(body) });
+}
+
+export async function deleteGoal(goalId: string): Promise<void> {
+  return request(`/goals/${goalId}`, { method: 'DELETE' });
+}
+
+export async function runGoal(projectId: string, goalId: string): Promise<ProjectGoalDto> {
+  return request(`/projects/${projectId}/goals/${goalId}/run`, { method: 'POST' });
+}
+
 export async function getWorkItem(id: string): Promise<WorkItemDto> {
   return request(`/work-items/${id}`);
 }

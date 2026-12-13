@@ -48,6 +48,9 @@ builder.Services.AddSingleton<OrchestrationExecutionCoordinator>();
 builder.Services.AddSingleton<OrchestrationRunStore>();
 builder.Services.AddSingleton(sp => new AutopilotService(platformDataDir, builder.Configuration.GetValue<bool>("Autopilot:Enabled")));
 builder.Services.AddSingleton<IAutopilotPolicy>(sp => sp.GetRequiredService<AutopilotService>());
+builder.Services.AddSingleton(new GoalStore(platformDataDir));
+builder.Services.AddSingleton<GoalDriver>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<GoalDriver>());
 var aiEndpoint = builder.Configuration["Ai:Endpoint"];
 var wantFakeRuntime = builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Orchestration:EnableFakeRuntime");
 if (wantFakeRuntime)
@@ -362,6 +365,7 @@ PlatformEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);
 ProjectEndpoints.Map(api);
+GoalsEndpoints.Map(api);
 PlanningEndpoints.Map(api);
 StepFlowProxyEndpoints.Map(app);
 await app.RunAsync();

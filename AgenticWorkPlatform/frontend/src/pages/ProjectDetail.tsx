@@ -2,12 +2,17 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
+  createGoal,
+  deleteGoal,
   getProject,
   getProjectDashboard,
+  listGoals,
   orchestrateProject,
+  runGoal,
   updateProject,
   type ProjectAgentConfig,
   type ProjectDto,
+  type ProjectGoalDto,
   type ProjectPackage,
   type WorkItemDto,
 } from '../api/client';
@@ -123,6 +128,10 @@ export default function ProjectDetailPage() {
       )}
 
       <div style={{ marginTop: '1rem' }}>
+        <GoalsPanel projectId={project.id} />
+      </div>
+
+      <div style={{ marginTop: '1rem' }}>
         <RunHistory projectId={project.id} />
       </div>
     </div>
@@ -225,6 +234,99 @@ function RunHistory({ projectId }: { projectId: string }) {
           ))}
         </tbody>
       </table>
+    </Panel>
+  );
+}
+
+function GoalsPanel({ projectId }: { projectId: string }) {
+  const { data: goals, isLoading, refetch } = useQuery({
+    queryKey: ['goals', projectId],
+    queryFn: () => listGoals(projectId),
+  });
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [criteria, setCriteria] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      refetch();
+    } catch (e) {
+      alert((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const add = () =>
+    act(async () => {
+      await createGoal(projectId, {
+        title: title.trim(),
+        description: description.trim() || undefined,
+        successCriteria: criteria.split('\n').map(c => c.trim()).filter(Boolean),
+      });
+      setTitle('');
+      setDescription('');
+      setCriteria('');
+    });
+
+  return (
+    <Panel title={`Goals (${goals?.length ?? 0})`}>
+      {isLoading ? (
+        <Loading />
+      ) : (goals?.length ?? 0) === 0 ? (
+        <Empty>No goals yet — add one below. With autopilot on, the goal driver turns open goals into governed work: a package per success criterion, a test package and an approval-gated review.</Empty>
+      ) : (
+        <table>
+          <thead>
+            <tr><th>Goal</th><th>Status</th><th>Success criteria</th><th>Progress</th><th /></tr>
+          </thead>
+          <tbody>
+            {goals!.map((g: ProjectGoalDto) => (
+              <tr key={g.id}>
+                <td>
+                  <strong>{g.title}</strong>
+                  {g.description && <div className="muted">{g.description}</div>}
+                </td>
+                <td><StatusBadge state={g.status.toLowerCase() === 'done' ? 'Completed' : g.status} /></td>
+                <td>
+                  <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>
+                    {g.successCriteria.map((c, i) => <li key={i}>{c}</li>)}
+                  </ul>
+                </td>
+                <td>
+                  {g.progress ?? 'Not run yet'}
+                  {g.workItemIds.length > 0 && (
+                    <div><Link to={`/work-items/${g.workItemIds[0]}`}>{g.workItemIds[0]}</Link></div>
+                  )}
+                </td>
+                <td>
+                  <div className="form-row">
+                    <button className="btn btn-sm" disabled={busy} onClick={() => act(() => runGoal(projectId, g.id))}>Run</button>
+                    <button className="btn btn-sm" disabled={busy} onClick={() => act(() => deleteGoal(g.id))}>Delete</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="section-title">New goal</div>
+      <div className="field">
+        <label htmlFor="goal-title">Title</label>
+        <input id="goal-title" value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Customers can book a tank cleaning online" />
+      </div>
+      <div className="field">
+        <label htmlFor="goal-desc">Description</label>
+        <textarea id="goal-desc" value={description} onChange={e => setDescription(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="goal-criteria">Success criteria (one per line)</label>
+        <textarea id="goal-criteria" value={criteria} onChange={e => setCriteria(e.target.value)} />
+      </div>
+      <button className="btn btn-primary btn-sm" disabled={busy || !title.trim()} onClick={add}>Add goal</button>
     </Panel>
   );
 }
