@@ -226,6 +226,28 @@ public sealed class EfWorkItemRepository : IWorkItemRepository
         }
     }
 
+    public async Task<Result<bool>> SaveProjectAsync(WorkItem item, long expectedRowVersion, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var row = await _db.WorkItems.FirstOrDefaultAsync(x => x.Id == item.Id.ToString(), cancellationToken).ConfigureAwait(false);
+        if (row is null || row.Version != expectedRowVersion)
+        {
+            return Result.Failure<bool>("ConcurrencyConflict", "Work item changed since it was read.");
+        }
+
+        row.ProjectId = item.ProjectId?.ToString();
+        row.Version = item.RowVersion;
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return Result.Success(true);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Result.Failure<bool>("ConcurrencyConflict", "Work item changed since it was read.");
+        }
+    }
+
     public async Task<Ulid?> FindIdempotentAsync(string key, CancellationToken cancellationToken)
     {
         var row = await _db.Idempotency.AsNoTracking().FirstOrDefaultAsync(x => x.Key == key, cancellationToken).ConfigureAwait(false);

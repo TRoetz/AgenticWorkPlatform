@@ -15,6 +15,8 @@ public interface IWorkItemRepository
 
     Task<Result<bool>> SaveTransitionAsync(WorkItem item, WorkItemTransitioned evt, CancellationToken cancellationToken);
 
+    Task<Result<bool>> SaveProjectAsync(WorkItem item, long expectedRowVersion, CancellationToken cancellationToken);
+
     Task<Ulid?> FindIdempotentAsync(string key, CancellationToken cancellationToken);
 
     Task RecordIdempotentAsync(string key, Ulid id, CancellationToken cancellationToken);
@@ -59,6 +61,21 @@ public sealed class InMemoryWorkItemRepository : IWorkItemRepository
         }
 
         return Task.FromResult(Result.Success(true));
+    }
+
+    public Task<Result<bool>> SaveProjectAsync(WorkItem item, long expectedRowVersion, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        lock (_gate)
+        {
+            if (!_items.TryGetValue(item.Id, out var stored) || stored.RowVersion != expectedRowVersion)
+            {
+                return Task.FromResult(Result.Failure<bool>("ConcurrencyConflict", "Work item changed since it was read."));
+            }
+
+            _items[item.Id] = item;
+            return Task.FromResult(Result.Success(true));
+        }
     }
 
     public Task<Ulid?> FindIdempotentAsync(string key, CancellationToken cancellationToken) =>
@@ -153,6 +170,25 @@ public sealed class WorkItemService
 
     public Task<Result<WorkItem>> SubmitAsync(Ulid id, long expectedRowVersion, Actor actor, CancellationToken cancellationToken) =>
         TransitionAsync(id, WorkItemTrigger.Submit, expectedRowVersion, actor, null, cancellationToken);
+
+    public async Task<Result<WorkItem>> AttachProjectAsync(
+        Ulid id, Ulid projectId, long expectedRowVersion, CancellationToken cancellationToken)
+    {
+        var item = await _repo.FindAsync(id, cancellationToken).ConfigureAwait(false);
+        if (item is null)
+        {
+            return Result.Failure<WorkItem>("NotFound", "Work item not found.");
+        }
+
+        var attached = item.AttachProject(projectId);
+        if (!attached.IsSuccess)
+        {
+            return Result.Failure<WorkItem>(attached.Error!);
+        }
+
+        var saved = await _repo.SaveProjectAsync(item, expectedRowVersion, cancellationToken).ConfigureAwait(false);
+        return saved.IsSuccess ? Result.Success(item) : Result.Failure<WorkItem>(saved.Error!);
+    }
 
     public async Task<Result<WorkItem>> CancelAsync(Ulid id, long expectedRowVersion, Actor actor, string? reason, CancellationToken cancellationToken)
     {

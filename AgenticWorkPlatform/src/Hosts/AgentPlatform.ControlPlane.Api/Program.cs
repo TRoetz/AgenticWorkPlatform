@@ -285,6 +285,9 @@ api.MapPost("/work-items", (CreateWorkItemRequest body, HttpContext http, WorkIt
 api.MapGet("/work-items", (string? tenantId, HttpContext http, WorkItemService svc, CancellationToken ct) =>
     WorkItemEndpoints.ListAsync(tenantId, http, svc, ct));
 
+api.MapPatch("/work-items/{id}/project", (string id, AttachProjectRequest body, HttpContext http, WorkItemService svc, ProjectService projects, CancellationToken ct) =>
+    WorkItemEndpoints.AttachProjectAsync(id, body, http, svc, projects, ct));
+
 api.MapGet("/work-items/{id}", (string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
     WorkItemEndpoints.GetAsync(id, http, svc, ct));
 
@@ -408,6 +411,8 @@ public sealed record CreateWorkItemRequest(
     RiskLevel Risk = RiskLevel.Low, DataClassification Classification = DataClassification.Internal, string? ProjectId = null,
     string? Scope = null, string? Exclusions = null, DateTimeOffset? Deadline = null, string? SourceSystemId = null);
 
+public sealed record AttachProjectRequest(string ProjectId);
+
 public sealed record CancelRequest(string? Reason);
 
 public sealed record AutopilotToggle(bool Enabled);
@@ -418,9 +423,9 @@ internal sealed class UnconfiguredToolAdapter : IToolAdapter
         throw new InvalidOperationException("No tool adapter is configured.");
 }
 
-public sealed record WorkItemDto(string Id, string Title, string State, long Version, string CorrelationId)
+public sealed record WorkItemDto(string Id, string Title, string State, long Version, string CorrelationId, string? ProjectId = null)
 {
-    public static WorkItemDto From(WorkItem i) => new(i.Id.ToString(), i.Title, i.State.ToString(), i.RowVersion, i.CorrelationId);
+    public static WorkItemDto From(WorkItem i) => new(i.Id.ToString(), i.Title, i.State.ToString(), i.RowVersion, i.CorrelationId, i.ProjectId?.ToString());
 }
 
 internal static class Problems
@@ -432,6 +437,7 @@ internal static class Problems
             "ConcurrencyConflict" => 412,
             "Forbidden" or "SelfApproval" => 403,
             "InvalidTransition" => 409,
+            "Conflict" => 409,
             _ => 400,
         },
         title: error.Code,

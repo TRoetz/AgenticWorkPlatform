@@ -124,4 +124,24 @@ internal static class WorkItemEndpoints
         Auth.HasRole(http, "WorkRequester")
             ? EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.TransitionAsync(uid, WorkItemTrigger.Resubmit, version, actor, null, ct))
             : Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status403Forbidden));
+
+    public static Task<IResult> AttachProjectAsync(string id, AttachProjectRequest body, HttpContext http, WorkItemService svc, ProjectService projects, CancellationToken ct) =>
+        Auth.HasRole(http, "ProjectManager")
+            ? EndpointHelpers.Act(id, http, svc, async (uid, version, _) =>
+            {
+                if (!Ulid.TryParse(body.ProjectId, out var projectId))
+                {
+                    return Result.Failure<WorkItem>("InvalidInput", "ProjectId must be a ULID.");
+                }
+
+                var project = await projects.GetAsync(projectId, ct).ConfigureAwait(false);
+                var item = await svc.GetAsync(uid, ct).ConfigureAwait(false);
+                if (project is null || item is null || item.TenantId != project.TenantId)
+                {
+                    return Result.Failure<WorkItem>("NotFound", "Project not found.");
+                }
+
+                return await svc.AttachProjectAsync(uid, projectId, version, ct).ConfigureAwait(false);
+            })
+            : Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status403Forbidden));
 }

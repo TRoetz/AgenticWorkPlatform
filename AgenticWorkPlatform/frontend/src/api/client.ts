@@ -90,6 +90,7 @@ export interface WorkItemDto {
   state: string;
   version: number;
   correlationId: string;
+  projectId: string | null;
 }
 
 export interface RunManifestItem {

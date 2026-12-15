@@ -60,6 +60,12 @@ if ($Demo -and -not $env:OPENAI_API_KEY) {
 
 $env:ASPNETCORE_ENVIRONMENT = "Development"
 $env:ASPNETCORE_URLS = $Url
+# Work items and projects live in App_Data/platform/agent-platform.db; the appsettings InMemory
+# default would drop all work on every restart. EnsureCreated seeds the schema on a fresh checkout.
+$env:Persistence__Provider = "Sqlite"
+$env:Persistence__EnsureCreated = "true"
+$dbPath = Join-Path $PSScriptRoot "src/Hosts/AgentPlatform.ControlPlane.Api/App_Data/platform/agent-platform.db"
+$env:ConnectionStrings__Platform = "Data Source=$dbPath"
 
 if ($Frontend) {
     Write-Host "== Starting Vite dev server ==" -ForegroundColor Cyan

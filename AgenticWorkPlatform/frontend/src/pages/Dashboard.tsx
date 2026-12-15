@@ -80,6 +80,26 @@ export default function DashboardPage() {
           )}
         </Panel>
         <div className="dash-side">
+          <Panel title="Projects">
+            {projects.data?.length ? (
+              <ul className="timeline">
+                {projects.data.map(p => {
+                  const attached = (items.data ?? []).filter(i => i.projectId === p.id).length;
+                  return (
+                    <li key={p.id}>
+                      <div className="t-head">
+                        <Link to={`/projects/${p.id}`}>{p.name}</Link>
+                        <span className="count">{attached}</span>
+                      </div>
+                      <div className="t-sub">{attached} attached work item{attached === 1 ? '' : 's'}</div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <Empty>No projects yet — create one to group work items.</Empty>
+            )}
+          </Panel>
           <Panel title="Quick actions">
             <div className="action-list">
               <Link className="action-card" to="/projects?new=1">

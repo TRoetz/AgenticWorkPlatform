@@ -123,6 +123,24 @@ public sealed class WorkItem : AggregateRoot
         return Result.Success(item);
     }
 
+    /// <summary>Links the item to a project. Idempotent for the same project; rejected across projects.</summary>
+    public Result<WorkItem> AttachProject(Ulid projectId)
+    {
+        if (ProjectId == projectId)
+        {
+            return Result.Success(this);
+        }
+
+        if (ProjectId is not null)
+        {
+            return Result.Failure<WorkItem>("Conflict", "Work item is already attached to another project.");
+        }
+
+        ProjectId = projectId;
+        RowVersion++;
+        return Result.Success(this);
+    }
+
     /// <summary>Rehydrates persisted state without raising events.</summary>
     public static WorkItem Rehydrate(
         Ulid id, WorkItemDraft draft, WorkItemState state, long rowVersion, int planVersion, string correlationId, DateTimeOffset createdAt, string? reason)
