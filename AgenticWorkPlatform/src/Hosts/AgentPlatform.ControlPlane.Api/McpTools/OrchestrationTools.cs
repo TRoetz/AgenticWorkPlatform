@@ -30,8 +30,8 @@ public sealed class OrchestrationTools(IServiceProvider services, IHttpContextAc
         var body = new OrchestrationRunRequest(
             args?.Packages?.Select(p => new OrchestrationPackageRequest(
                 p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval)).ToList(),
-            args?.MaxParallelism ?? 1, args?.MaxTokens ?? 10_000, args?.MaxCost ?? 2m,
-            args?.MaxToolCalls ?? 0, args?.RequiredDeliverables);
+            args?.MaxParallelism ?? 1, args?.MaxTokens, args?.MaxCost,
+            args?.MaxToolCalls, args?.RequiredDeliverables);
         var result = await OrchestrationEndpoints.RunAsync(workItemId, body, http,
             sp.GetRequiredService<WorkItemService>(), sp, sp.GetRequiredService<OrchestrationExecutionCoordinator>(),
             sp.GetRequiredService<OrchestrationRunStore>(), sp.GetRequiredService<IConfiguration>(), CancellationToken.None);
@@ -123,7 +123,7 @@ public sealed record OrchestrationPackageToolArgs(
 public sealed record OrchestrationRunToolArgs(
     IReadOnlyList<OrchestrationPackageToolArgs>? Packages = null,
     int MaxParallelism = 1,
-    long MaxTokens = 10_000,
-    decimal MaxCost = 2m,
-    int MaxToolCalls = 0,
+    long? MaxTokens = null,
+    decimal? MaxCost = null,
+    int? MaxToolCalls = null,
     IReadOnlyList<string>? RequiredDeliverables = null);

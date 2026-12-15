@@ -15,7 +15,7 @@ public sealed class AgentTools(IServiceProvider services, IHttpContextAccessor h
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [McpServerTool(Name = "list_agent_definitions")]
-    [Description("Lists the configured agent roles (key, name, description, source, updatedAt); system prompts are not included. Requires an authenticated caller.")]
+    [Description("Lists the configured agent roles (key, name, description, source, per-persona budget caps, updatedAt); system prompts are not included. Requires an authenticated caller.")]
     public string ListAgents()
     {
         using var scope = services.CreateScope();
@@ -23,11 +23,11 @@ public sealed class AgentTools(IServiceProvider services, IHttpContextAccessor h
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
         var entries = scope.ServiceProvider.GetRequiredService<AgentCatalogStore>().Entries();
         return JsonSerializer.Serialize(
-            entries.Select(e => new { key = e.Key, name = e.Name, description = e.Description, source = e.Source, updatedAt = e.UpdatedAt }), Json);
+            entries.Select(e => new { key = e.Key, name = e.Name, description = e.Description, source = e.Source, maxTokens = e.MaxTokens, maxToolCalls = e.MaxToolCalls, maxCost = e.MaxCost, updatedAt = e.UpdatedAt }), Json);
     }
 
     [McpServerTool(Name = "sync_agents")]
-    [Description("Replaces the platform's crew-synced agent catalog: upserts every given role (key, name, description, systemPrompt) and removes crew-source entries not listed. Requires the ProjectManager role. Returns JSON {upserted, removed}.")]
+    [Description("Replaces the platform's crew-synced agent catalog: upserts every given role (key, name, description, systemPrompt, optional budget caps) and removes crew-source entries not listed. Budgets omitted on a sync keep the previously synced caps. Requires the ProjectManager role. Returns JSON {upserted, removed}.")]
     public string SyncAgents(SyncAgentsArgs args)
     {
         using var scope = services.CreateScope();
@@ -45,7 +45,10 @@ public sealed class AgentTools(IServiceProvider services, IHttpContextAccessor h
             Key: a.Key,
             Name: a.Name ?? string.Empty,
             Description: a.Description ?? string.Empty,
-            SystemPrompt: a.SystemPrompt ?? string.Empty)).ToList();
+            SystemPrompt: a.SystemPrompt ?? string.Empty,
+            MaxTokens: a.MaxTokens,
+            MaxToolCalls: a.MaxToolCalls,
+            MaxCost: a.MaxCost)).ToList();
         var (upserted, removed) = scope.ServiceProvider.GetRequiredService<AgentCatalogStore>().Sync("crew", agents);
         return JsonSerializer.Serialize(new { upserted, removed }, Json);
     }
@@ -72,5 +75,14 @@ public sealed class AgentTools(IServiceProvider services, IHttpContextAccessor h
 
         [Description("The full system prompt: the shared team protocol plus the role persona.")]
         public string SystemPrompt { get; set; } = string.Empty;
+
+        [Description("Optional per-persona token cap for this role; omit or null for unlimited.")]
+        public long? MaxTokens { get; set; }
+
+        [Description("Optional per-persona tool-call cap; omit or null for unlimited.")]
+        public int? MaxToolCalls { get; set; }
+
+        [Description("Optional per-persona cost cap; omit or null for unlimited.")]
+        public decimal? MaxCost { get; set; }
     }
 }

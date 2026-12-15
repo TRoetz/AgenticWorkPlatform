@@ -10,9 +10,9 @@ public sealed record CreateProjectRequest(
     string Description,
     ProjectAgentConfig[] Agents,
     ProjectPlanTemplate Plan,
-    long MaxTokens = 10_000,
-    decimal MaxCost = 2m,
-    int MaxToolCalls = 0,
+    long? MaxTokens = null,
+    decimal? MaxCost = null,
+    int? MaxToolCalls = null,
     IReadOnlyList<string>? AcceptanceCriteria = null);
 
 public sealed record ProjectDto(
@@ -22,9 +22,9 @@ public sealed record ProjectDto(
     string Description,
     ProjectAgentConfig[] Agents,
     ProjectPlanTemplate Plan,
-    long MaxTokens,
-    decimal MaxCost,
-    int MaxToolCalls,
+    long? MaxTokens,
+    decimal? MaxCost,
+    int? MaxToolCalls,
     IReadOnlyList<string> AcceptanceCriteria,
     DateTimeOffset CreatedAt,
     long Version)

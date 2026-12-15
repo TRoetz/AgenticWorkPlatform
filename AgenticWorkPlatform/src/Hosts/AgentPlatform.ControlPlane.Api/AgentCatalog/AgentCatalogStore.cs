@@ -15,6 +15,10 @@ public sealed record AgentCatalogEntry(
     string Description,
     string SystemPrompt,
     string Source,
+    /// <summary>Optional per-persona caps; null means unlimited. The orchestrator gives each package its persona's budget.</summary>
+    long? MaxTokens,
+    int? MaxToolCalls,
+    decimal? MaxCost,
     DateTimeOffset UpdatedAt);
 
 /// <summary>Body of PUT /api/v1/agents/{key}; the sync_agents MCP tool carries the same fields per agent.</summary>
@@ -22,7 +26,10 @@ public sealed record AgentCatalogUpsertRequest(
     string Name,
     string? Description,
     string SystemPrompt,
-    string? Source);
+    string? Source,
+    long? MaxTokens = null,
+    int? MaxToolCalls = null,
+    decimal? MaxCost = null);
 
 /// <summary>
 /// File-backed catalog of agent roles at &lt;Platform:DataDirectory&gt;/agent-catalog.json.
@@ -103,6 +110,9 @@ public sealed class AgentCatalogStore
                 (body.Description ?? string.Empty).Trim(),
                 body.SystemPrompt,
                 string.IsNullOrWhiteSpace(body.Source) ? defaultSource : body.Source.Trim().ToLowerInvariant(),
+                body.MaxTokens,
+                body.MaxToolCalls,
+                body.MaxCost,
                 DateTimeOffset.UtcNow);
             entries[entry.Key] = entry;
             Save(entries);
@@ -117,16 +127,20 @@ public sealed class AgentCatalogStore
     /// </summary>
     public (int Upserted, IReadOnlyList<string> Removed) Sync(
         string source,
-        IEnumerable<(string Key, string Name, string Description, string SystemPrompt)> agents)
+        IEnumerable<(string Key, string Name, string Description, string SystemPrompt, long? MaxTokens, int? MaxToolCalls, decimal? MaxCost)> agents)
     {
         lock (_gate)
         {
             var entries = Load();
             var wanted = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (key, name, description, prompt) in agents)
+            foreach (var (key, name, description, prompt, maxTokens, maxToolCalls, maxCost) in agents)
             {
+                // Budgets omitted by the sync keep the previously synced values so a crew refresh never wipes operator caps.
+                var previous = entries.TryGetValue(NormalizeKey(key), out var prior) && prior.Source == source ? prior : null;
                 var entry = new AgentCatalogEntry(
-                    NormalizeKey(key), name.Trim(), description.Trim(), prompt, source, DateTimeOffset.UtcNow);
+                    NormalizeKey(key), name.Trim(), description.Trim(), prompt, source,
+                    maxTokens ?? previous?.MaxTokens, maxToolCalls ?? previous?.MaxToolCalls, maxCost ?? previous?.MaxCost,
+                    DateTimeOffset.UtcNow);
                 wanted.Add(entry.Key);
                 entries[entry.Key] = entry;
             }
@@ -171,7 +185,7 @@ public sealed class AgentCatalogStore
                 {
                     continue;
                 }
-                entries[key] = new AgentCatalogEntry(key, DisplayName(key), string.Empty, pair.Value, "config", DateTimeOffset.UtcNow);
+                entries[key] = new AgentCatalogEntry(key, DisplayName(key), string.Empty, pair.Value, "config", null, null, null, DateTimeOffset.UtcNow);
                 seeded++;
             }
             if (seeded > 0)

@@ -70,9 +70,9 @@ public sealed class ProjectRow
 public sealed record ProjectConfigBlob(
     IReadOnlyList<ProjectAgentConfig>? Agents,
     ProjectPlanTemplate? Plan,
-    long MaxTokens,
-    decimal MaxCost,
-    int MaxToolCalls,
+    long? MaxTokens,
+    decimal? MaxCost,
+    int? MaxToolCalls,
     IReadOnlyList<string>? AcceptanceCriteria);
 
 public sealed class AuditRow
@@ -361,7 +361,7 @@ public sealed class EfProjectRepository : IProjectRepository
         var blob = JsonSerializer.Deserialize<ProjectConfigBlob>(r.ConfigJson, ConfigJsonOptions);
         return new ProjectDraft(
             r.TenantId, r.Name, r.Description, blob?.Agents ?? [], blob?.Plan ?? new ProjectPlanTemplate([]),
-            blob?.MaxTokens ?? 10_000, blob?.MaxCost ?? 2m, blob?.MaxToolCalls ?? 0, blob?.AcceptanceCriteria);
+            blob?.MaxTokens, blob?.MaxCost, blob?.MaxToolCalls, blob?.AcceptanceCriteria);
     }
 
     private static ProjectConfigBlob ConfigOf(Project p) => new(

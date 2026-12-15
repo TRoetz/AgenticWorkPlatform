@@ -20,9 +20,9 @@ public sealed record ProjectDraft(
     string Description,
     IReadOnlyList<ProjectAgentConfig> Agents,
     ProjectPlanTemplate Plan,
-    long MaxTokens = 10_000,
-    decimal MaxCost = 2m,
-    int MaxToolCalls = 0,
+    long? MaxTokens = null,
+    decimal? MaxCost = null,
+    int? MaxToolCalls = null,
     IReadOnlyList<string>? AcceptanceCriteria = null);
 
 /// <summary>First-class reusable agent orchestration configuration: plan template, budget and per-agent system prompts.</summary>
@@ -48,11 +48,11 @@ public sealed class Project : AggregateRoot
 
     public ProjectPlanTemplate Plan { get; private set; }
 
-    public long MaxTokens { get; private set; }
+    public long? MaxTokens { get; private set; }
 
-    public decimal MaxCost { get; private set; }
+    public decimal? MaxCost { get; private set; }
 
-    public int MaxToolCalls { get; private set; }
+    public int? MaxToolCalls { get; private set; }
 
     public IReadOnlyList<string> AcceptanceCriteria { get; private set; }
 

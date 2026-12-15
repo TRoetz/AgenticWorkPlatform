@@ -209,7 +209,7 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
 
     private static ProjectDraft ToDraft(
         string tenantId, string name, string description, ProjectAgentConfig[]? agents, ProjectPlanTemplate? plan,
-        long maxTokens, decimal maxCost, int maxToolCalls, IReadOnlyList<string>? acceptanceCriteria) => new(
+        long? maxTokens, decimal? maxCost, int? maxToolCalls, IReadOnlyList<string>? acceptanceCriteria) => new(
             tenantId, name, description ?? string.Empty, agents ?? [],
             plan ?? new ProjectPlanTemplate([]), maxTokens, maxCost, maxToolCalls, acceptanceCriteria);
 }
@@ -220,9 +220,9 @@ public sealed record CreateProjectArgs(
     string Description,
     ProjectAgentConfig[] Agents,
     ProjectPlanTemplate Plan,
-    long MaxTokens = 10_000,
-    decimal MaxCost = 2m,
-    int MaxToolCalls = 0,
+    long? MaxTokens = null,
+    decimal? MaxCost = null,
+    int? MaxToolCalls = null,
     IReadOnlyList<string>? AcceptanceCriteria = null);
 
 public sealed record UpdateProjectArgs(
@@ -232,7 +232,7 @@ public sealed record UpdateProjectArgs(
     ProjectAgentConfig[] Agents,
     ProjectPlanTemplate Plan,
     long Version,
-    long MaxTokens = 10_000,
-    decimal MaxCost = 2m,
-    int MaxToolCalls = 0,
+    long? MaxTokens = null,
+    decimal? MaxCost = null,
+    int? MaxToolCalls = null,
     IReadOnlyList<string>? AcceptanceCriteria = null);

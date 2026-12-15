@@ -8,9 +8,6 @@ internal static class ProjectConfigValidator
 {
     private const int MaxPackages = 50;
     private const int MaxParallelism = 8;
-    private const long MaxTokens = 100_000;
-    private const decimal MaxCost = 100m;
-    private const int MaxToolCalls = 100;
 
     /// <summary>Returns null when the draft is valid, otherwise a field-keyed error dictionary.</summary>
     public static Dictionary<string, string[]>? Validate(ProjectDraft draft)
@@ -78,19 +75,19 @@ internal static class ProjectConfigValidator
             Add(errors, "maxParallelism", $"Parallelism must be between 1 and {MaxParallelism}.");
         }
 
-        if (draft.MaxTokens is < 1 or > MaxTokens)
+        if (draft.MaxTokens is < 1)
         {
-            Add(errors, "maxTokens", $"Tokens must be between 1 and {MaxTokens}.");
+            Add(errors, "maxTokens", "Tokens must be positive; omit or send null for unlimited.");
         }
 
-        if (draft.MaxCost is <= 0 or > MaxCost)
+        if (draft.MaxCost is <= 0)
         {
-            Add(errors, "maxCost", $"Cost must be greater than 0 and at most {MaxCost}.");
+            Add(errors, "maxCost", "Cost must be positive; omit or send null for unlimited.");
         }
 
-        if (draft.MaxToolCalls is < 0 or > MaxToolCalls)
+        if (draft.MaxToolCalls is < 0)
         {
-            Add(errors, "maxToolCalls", $"Tool calls must be between 0 and {MaxToolCalls}.");
+            Add(errors, "maxToolCalls", "Tool calls cannot be negative; omit or send null for unlimited.");
         }
 
         if (plan?.RequiredDeliverables is { } deliverables)

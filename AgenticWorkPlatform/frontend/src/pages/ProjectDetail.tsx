@@ -117,9 +117,9 @@ export default function ProjectDetailPage() {
             </Panel>
             <Panel title="Budget">
               <dl className="kv">
-                <dt>Tokens</dt><dd>{project.maxTokens.toLocaleString()}</dd>
-                <dt>Cost</dt><dd>${project.maxCost}</dd>
-                <dt>Tool calls</dt><dd>{project.maxToolCalls}</dd>
+                <dt>Tokens</dt><dd>{project.maxTokens == null ? 'Unlimited' : project.maxTokens.toLocaleString()}</dd>
+                <dt>Cost</dt><dd>{project.maxCost == null ? 'Unlimited' : `$${project.maxCost}`}</dd>
+                <dt>Tool calls</dt><dd>{project.maxToolCalls == null ? 'Unlimited' : project.maxToolCalls.toLocaleString()}</dd>
                 <dt>Parallelism</dt><dd>{project.plan.maxParallelism}</dd>
               </dl>
             </Panel>
@@ -143,6 +143,9 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
   const [description, setDescription] = useState(project.description);
   const [agents, setAgents] = useState(project.agents);
   const [packages, setPackages] = useState(project.plan.packages);
+  const [maxTokens, setMaxTokens] = useState(project.maxTokens?.toString() ?? '');
+  const [maxCost, setMaxCost] = useState(project.maxCost?.toString() ?? '');
+  const [maxToolCalls, setMaxToolCalls] = useState(project.maxToolCalls?.toString() ?? '');
 
   const updateAgent = (i: number, patch: Partial<ProjectAgentConfig>) =>
     setAgents(agents.map((a, idx) => (idx === i ? { ...a, ...patch } : a)));
@@ -159,9 +162,9 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
           description,
           agents,
           plan: { packages, maxParallelism: project.plan.maxParallelism, requiredDeliverables: project.plan.requiredDeliverables },
-          maxTokens: project.maxTokens,
-          maxCost: project.maxCost,
-          maxToolCalls: project.maxToolCalls,
+          maxTokens: maxTokens.trim() === '' ? null : Number(maxTokens),
+          maxCost: maxCost.trim() === '' ? null : Number(maxCost),
+          maxToolCalls: maxToolCalls.trim() === '' ? null : Number(maxToolCalls),
           acceptanceCriteria: project.acceptanceCriteria,
         },
         project.version
@@ -206,6 +209,12 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
           </label>
         </div>
       ))}
+      <div className="section-title">Budgets (blank = unlimited; per-persona caps live in the Agents page)</div>
+      <div className="repeat-row">
+        <input placeholder="Max tokens" inputMode="numeric" value={maxTokens} onChange={e => setMaxTokens(e.target.value)} />
+        <input placeholder="Max tool calls" inputMode="numeric" value={maxToolCalls} onChange={e => setMaxToolCalls(e.target.value)} />
+        <input placeholder="Max cost" inputMode="decimal" value={maxCost} onChange={e => setMaxCost(e.target.value)} />
+      </div>
     </Panel>
   );
 }

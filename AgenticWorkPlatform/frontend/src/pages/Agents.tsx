@@ -1,9 +1,16 @@
-import { useQuery } from '@tanstack/react-query';
-import { listAgents } from '../api/client';
-import { Empty, ErrorNote, Loading, Panel, StatusBadge, timeAgo } from '../ui';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { listAgents, upsertAgent, type AgentCatalogEntry } from '../api/client';
+import { Empty, ErrorNote, Loading, Panel, timeAgo } from '../ui';
+
+const UNLIMITED = 'Unlimited';
+
+const fmt = (v: number | null | undefined, money = false) =>
+  v == null ? UNLIMITED : money ? `$${v}` : v.toLocaleString();
 
 export default function AgentsPage() {
   const agents = useQuery({ queryKey: ['agents'], queryFn: listAgents });
+  const [editing, setEditing] = useState<AgentCatalogEntry | null>(null);
 
   return (
     <Panel title={`Agent catalog${agents.data ? ` (${agents.data.length})` : ''}`}>
@@ -16,22 +23,77 @@ export default function AgentsPage() {
       ) : (
         <table>
           <thead>
-            <tr><th>Name</th><th>Version</th><th>Owner</th><th>Status</th><th>Updated</th><th>Description</th></tr>
+            <tr><th>Key</th><th>Name</th><th>Source</th><th>Max tokens</th><th>Max tool calls</th><th>Max cost</th><th>Updated</th><th /></tr>
           </thead>
           <tbody>
             {agents.data.map(a => (
-              <tr key={a.id}>
-                <td><strong>{a.name}</strong></td>
-                <td className="mono">v{a.version}</td>
-                <td>{a.owner}</td>
-                <td><StatusBadge state={a.status} /></td>
+              <tr key={a.key}>
+                <td className="mono">{a.key}</td>
+                <td><strong>{a.name}</strong><div className="muted">{a.description}</div></td>
+                <td>{a.source}</td>
+                <td>{fmt(a.maxTokens)}</td>
+                <td>{fmt(a.maxToolCalls)}</td>
+                <td>{fmt(a.maxCost, true)}</td>
                 <td>{timeAgo(a.updatedAt)}</td>
-                <td className="muted">{a.description}</td>
+                <td><button className="btn btn-sm" onClick={() => setEditing(a)}>Edit</button></td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      {editing && <AgentEditor agent={editing} onClose={() => setEditing(null)} />}
+    </Panel>
+  );
+}
+
+function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(agent.name);
+  const [description, setDescription] = useState(agent.description);
+  const [systemPrompt, setSystemPrompt] = useState(agent.systemPrompt);
+  const [maxTokens, setMaxTokens] = useState(agent.maxTokens?.toString() ?? '');
+  const [maxToolCalls, setMaxToolCalls] = useState(agent.maxToolCalls?.toString() ?? '');
+  const [maxCost, setMaxCost] = useState(agent.maxCost?.toString() ?? '');
+
+  const save = useMutation({
+    mutationFn: () => upsertAgent(agent.key, {
+      name,
+      description,
+      systemPrompt,
+      maxTokens: maxTokens.trim() === '' ? null : Number(maxTokens),
+      maxToolCalls: maxToolCalls.trim() === '' ? null : Number(maxToolCalls),
+      maxCost: maxCost.trim() === '' ? null : Number(maxCost),
+    }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['agents'] });
+      onClose();
+    },
+    onError: e => alert((e as Error).message),
+  });
+
+  return (
+    <Panel title={`Edit ${agent.key}`} actions={<button className="btn btn-primary btn-sm" onClick={() => save.mutate()} disabled={save.isPending}>Save</button>}>
+      <div className="field">
+        <label htmlFor={`agent-name-${agent.key}`}>Name</label>
+        <input id={`agent-name-${agent.key}`} value={name} onChange={e => setName(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor={`agent-desc-${agent.key}`}>Description</label>
+        <input id={`agent-desc-${agent.key}`} value={description} onChange={e => setDescription(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor={`agent-prompt-${agent.key}`}>System prompt</label>
+        <textarea id={`agent-prompt-${agent.key}`} value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} />
+      </div>
+      <div className="section-title">Budget caps (blank = unlimited)</div>
+      <div className="repeat-row">
+        <input placeholder="Max tokens" inputMode="numeric" value={maxTokens} onChange={e => setMaxTokens(e.target.value)} />
+        <input placeholder="Max tool calls" inputMode="numeric" value={maxToolCalls} onChange={e => setMaxToolCalls(e.target.value)} />
+        <input placeholder="Max cost" inputMode="decimal" value={maxCost} onChange={e => setMaxCost(e.target.value)} />
+      </div>
+      <div style={{ marginTop: '0.6rem' }}>
+        <button className="btn btn-sm" onClick={onClose}>Cancel</button>
+      </div>
     </Panel>
   );
 }

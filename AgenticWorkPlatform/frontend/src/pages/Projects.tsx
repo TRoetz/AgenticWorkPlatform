@@ -30,7 +30,7 @@ export default function ProjectsPage() {
               <div className="card-meta">
                 <span className="chip">{p.agents.length} agents</span>
                 <span className="chip">{p.plan.packages.length} packages</span>
-                <span className="chip">{p.maxTokens.toLocaleString()} tokens</span>
+                <span className="chip">{p.maxTokens == null ? 'Unlimited tokens' : `${p.maxTokens.toLocaleString()} tokens`}</span>
               </div>
             </Link>
           ))}

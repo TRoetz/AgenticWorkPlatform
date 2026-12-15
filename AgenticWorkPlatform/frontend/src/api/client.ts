@@ -76,9 +76,9 @@ export interface ProjectDto {
   description: string;
   agents: ProjectAgentConfig[];
   plan: ProjectPlanTemplate;
-  maxTokens: number;
-  maxCost: number;
-  maxToolCalls: number;
+  maxTokens: number | null;
+  maxCost: number | null;
+  maxToolCalls: number | null;
   acceptanceCriteria: string[];
   createdAt: string;
   version: number;
@@ -273,21 +273,33 @@ export async function listWorkItems(): Promise<WorkItemDto[]> {
 
 /* Platform agent catalog */
 export interface AgentCatalogEntry {
-  id: string;
+  key: string;
   name: string;
   description: string;
-  version: string;
-  owner: string;
-  status: string;
+  systemPrompt: string;
+  source: string;
+  maxTokens: number | null;
+  maxToolCalls: number | null;
+  maxCost: number | null;
   updatedAt: string;
 }
 
-export async function listAgents(): Promise<AgentCatalogEntry[]> {
-  return request('/agents');
+export interface AgentCatalogUpsert {
+  name: string;
+  description?: string;
+  systemPrompt: string;
+  source?: string;
+  maxTokens?: number | null;
+  maxToolCalls?: number | null;
+  maxCost?: number | null;
 }
 
-export async function setAgentStatus(id: string, status: string): Promise<void> {
-  await request(`/agents/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+export async function listAgents(): Promise<AgentCatalogEntry[]> {
+  return request('/agents/definitions');
+}
+
+export async function upsertAgent(key: string, body: AgentCatalogUpsert): Promise<AgentCatalogEntry> {
+  return request(`/agents/definitions/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify(body) });
 }
 
 /* Platform approvals */

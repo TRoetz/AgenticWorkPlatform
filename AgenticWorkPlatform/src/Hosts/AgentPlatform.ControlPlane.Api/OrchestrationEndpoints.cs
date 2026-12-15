@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentPlatform.ControlPlane.Api.AgentCatalog;
 using AgentPlatform.AgentRuntime.Abstractions;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Governance.Domain;
@@ -16,9 +17,9 @@ public sealed record OrchestrationPackageRequest(
 public sealed record OrchestrationRunRequest(
     IReadOnlyList<OrchestrationPackageRequest>? Packages,
     int MaxParallelism = 1,
-    long MaxTokens = 10_000,
-    decimal MaxCost = 2m,
-    int MaxToolCalls = 0,
+    long? MaxTokens = null,
+    decimal? MaxCost = null,
+    int? MaxToolCalls = null,
     IReadOnlyList<string>? RequiredDeliverables = null);
 
 public sealed record ResolveOrchestrationApprovalRequest(string Decision, long ApprovalVersion, string? Comment);
@@ -33,11 +34,31 @@ public static class OrchestrationEndpoints
 {
     private const int MaxPackages = 50;
     private const int MaxParallelism = 8;
-    private const long MaxTokens = 100_000;
-    private const decimal MaxCost = 100m;
-    private const int MaxToolCalls = 100;
 
     private static readonly JsonSerializerOptions DefinitionJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>Budget for a run or package: a null cap on any dimension means unlimited there.</summary>
+    internal static BudgetEnvelope Envelope(long? maxTokens, decimal? maxCost, int? maxToolCalls) =>
+        new(maxTokens ?? long.MaxValue, maxCost ?? decimal.MaxValue, maxToolCalls ?? int.MaxValue, maxRetries: 0);
+
+    /// <summary>Persona catalog caps win over run defaults; profiles without a catalog entry fall back to the defaults.</summary>
+    internal static BudgetEnvelope PersonaEnvelope(AgentCatalogStore store, string profile, long? defaultTokens, decimal? defaultCost, int? defaultToolCalls)
+    {
+        var entry = store.Get(profile);
+        return Envelope(entry?.MaxTokens ?? defaultTokens, entry?.MaxCost ?? defaultCost, entry?.MaxToolCalls ?? defaultToolCalls);
+    }
+
+    /// <summary>One budget per distinct package profile so each persona can carry its own caps.</summary>
+    internal static IReadOnlyDictionary<string, BudgetEnvelope> PersonaBudgetMap(
+        AgentCatalogStore store, IEnumerable<OrchestrationPackageRequest> packages, long? defaultTokens, decimal? defaultCost, int? defaultToolCalls)
+    {
+        var map = new Dictionary<string, BudgetEnvelope>(StringComparer.Ordinal);
+        foreach (var profile in packages.Select(p => p.AgentProfile).Distinct(StringComparer.Ordinal))
+        {
+            map[profile] = PersonaEnvelope(store, profile, defaultTokens, defaultCost, defaultToolCalls);
+        }
+        return map;
+    }
 
     public static void Map(RouteGroupBuilder api)
     {
@@ -171,9 +192,11 @@ public static class OrchestrationEndpoints
         var grantedScopes = configuration.GetSection("Orchestration:GrantedToolScopes").Get<ToolScope[]>() ?? [];
         var grant = new CapabilityGrant(item.Id, grantedScopes, ToClassification(item.Classification), clock.UtcNow.AddHours(1));
         var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
+        var catalog = services.GetRequiredService<AgentCatalogStore>();
         var input = new OrchestrationInput(item, plan!, grant,
-            new BudgetEnvelope(body.MaxTokens, body.MaxCost, body.MaxToolCalls, maxRetries: 0),
-            eligibleApprovers, requiredDeliverables!);
+            Envelope(body.MaxTokens, body.MaxCost, body.MaxToolCalls),
+            eligibleApprovers, requiredDeliverables!,
+            PackageBudgets: PersonaBudgetMap(catalog, body.Packages!, body.MaxTokens, body.MaxCost, body.MaxToolCalls));
         var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gateway, artifactStore, clock, journal, approvals,
             services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
@@ -540,9 +563,11 @@ public static class OrchestrationEndpoints
         var grantedScopes = configuration.GetSection("Orchestration:GrantedToolScopes").Get<ToolScope[]>() ?? [];
         var grant = new CapabilityGrant(item.Id, grantedScopes, ToClassification(item.Classification), clock.UtcNow.AddHours(1));
         var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
+        var catalog = services.GetRequiredService<AgentCatalogStore>();
         var input = new OrchestrationInput(item, plan!, grant,
-            new BudgetEnvelope(snapshot.Body.MaxTokens, snapshot.Body.MaxCost, snapshot.Body.MaxToolCalls, maxRetries: 0),
-            eligibleApprovers, requiredDeliverables!);
+            Envelope(snapshot.Body.MaxTokens, snapshot.Body.MaxCost, snapshot.Body.MaxToolCalls),
+            eligibleApprovers, requiredDeliverables!,
+            PackageBudgets: PersonaBudgetMap(catalog, snapshot.Body.Packages!, snapshot.Body.MaxTokens, snapshot.Body.MaxCost, snapshot.Body.MaxToolCalls));
         var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
             services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>(),
             services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
@@ -565,13 +590,13 @@ public static class OrchestrationEndpoints
         validation = null;
         if (request.Packages is not { Count: > 0 and <= MaxPackages } ||
             request.MaxParallelism is < 1 or > MaxParallelism ||
-            request.MaxTokens is < 1 or > MaxTokens ||
-            request.MaxCost is <= 0 or > MaxCost ||
-            request.MaxToolCalls is < 0 or > MaxToolCalls)
+            request.MaxTokens is < 1 ||
+            request.MaxCost is <= 0 ||
+            request.MaxToolCalls is < 0)
         {
             validation = Results.ValidationProblem(new Dictionary<string, string[]>
             {
-                ["request"] = ["Provide 1-50 packages, parallelism 1-8, tokens 1-100000, cost greater than 0 and at most 100, and tool calls 0-100."],
+                ["request"] = ["Provide 1-50 packages and parallelism 1-8; budgets are unlimited unless set, and a set budget must be positive."],
             });
             return false;
         }

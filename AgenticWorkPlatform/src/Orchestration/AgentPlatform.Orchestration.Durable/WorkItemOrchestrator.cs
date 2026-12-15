@@ -84,7 +84,9 @@ public sealed record OrchestrationInput(
     IReadOnlyList<string> ApproverIds,
     IReadOnlyList<string> RequiredDeliverables,
     /// <summary>Optional per-agent system prompts keyed by agent profile name (resolved from project configuration by the host).</summary>
-    IReadOnlyDictionary<string, string>? AgentInstructions = null);
+    IReadOnlyDictionary<string, string>? AgentInstructions = null,
+    /// <summary>Optional per-persona budgets keyed by agent profile name; profiles without an entry share <see cref="Budget"/>.</summary>
+    IReadOnlyDictionary<string, BudgetEnvelope>? PackageBudgets = null);
 
 /// <summary>
 /// Standalone work-item orchestration: deterministic shell around agent runs, gated actions, and acceptance.
@@ -200,7 +202,7 @@ public sealed class WorkItemOrchestrator
                     }
                     var result = await ctx.StepAsync($"agent:{pkg.Id}", () => _runtime.RunAsync(
                         new AgentRunRequest(input.Item.Id, pkg.Id, new AgentDefinitionRef(pkg.AgentProfile, "1"), pkg.Objective, [],
-                            input.Grant, input.Budget, new CorrelationContext(input.Item.CorrelationId, null),
+                            input.Grant, input.PackageBudgets?.GetValueOrDefault(pkg.AgentProfile) ?? input.Budget, new CorrelationContext(input.Item.CorrelationId, null),
                             input.AgentInstructions?.GetValueOrDefault(pkg.AgentProfile)), cancellationToken))
                         .ConfigureAwait(false);
 

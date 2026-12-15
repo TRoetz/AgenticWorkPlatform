@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentPlatform.ControlPlane.Api.AgentCatalog;
 using AgentPlatform.AgentRuntime.Abstractions;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Governance.Domain;
@@ -171,8 +172,11 @@ public static class ProjectOrchestrationEndpoints
             [.. runRequest.Packages!.Select(p => new WorkPackage(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
             runRequest.MaxParallelism);
         var input = new OrchestrationInput(item, plan, grant,
-            new BudgetEnvelope(project.MaxTokens, project.MaxCost, project.MaxToolCalls, maxRetries: 0),
-            eligibleApprovers, requiredDeliverables, agentInstructions.Count > 0 ? agentInstructions : null);
+            OrchestrationEndpoints.Envelope(project.MaxTokens, project.MaxCost, project.MaxToolCalls),
+            eligibleApprovers, requiredDeliverables, agentInstructions.Count > 0 ? agentInstructions : null,
+            PackageBudgets: OrchestrationEndpoints.PersonaBudgetMap(
+                services.GetRequiredService<AgentCatalogStore>(), runRequest.Packages!,
+                project.MaxTokens, project.MaxCost, project.MaxToolCalls));
 
         var orchestrator = new WorkItemOrchestrator(
             new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
