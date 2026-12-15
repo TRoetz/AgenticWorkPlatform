@@ -46,9 +46,10 @@ export default function ApprovalsPage() {
     },
   });
 
-  const pendingGates = gates.data?.filter(g => g.approval.status === 'Pending') ?? [];
-  const nothingLeft =
-    !approvals.data?.length && !pendingGates.length;
+  const orderedGates = [...(gates.data ?? [])].sort(
+    (a, b) => Number(b.approval.status !== 'Pending') - Number(a.approval.status !== 'Pending'),
+  );
+  const nothingLeft = !approvals.data?.length && !orderedGates.length;
 
   return (
     <div>
@@ -110,10 +111,10 @@ export default function ApprovalsPage() {
       {gates.isLoading && <Loading />}
       {gates.error && <ErrorNote error={gates.error} />}
       {nothingLeft && !gates.isLoading && !gates.error && (
-        <Empty>No pending gates — suspended runs appear here until a decision is made.</Empty>
+        <Empty>No gates yet — suspended agent runs appear here until a decision is made; resolved decisions stay listed below.</Empty>
       )}
       <div className="card-grid">
-        {gates.data?.filter(g => g.approval.status === 'Pending').map(g => (
+        {orderedGates.map(g => (
           <div className="card" key={g.approval.id}>
             <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {g.approval.actionType}
@@ -127,6 +128,11 @@ export default function ApprovalsPage() {
               <dt>Approvers</dt><dd>{g.approval.eligibleApprovers.join(', ')}</dd>
               <dt>Expires</dt><dd>{timeAgo(g.approval.expiresAt)}</dd>
               {g.approval.policyReason && (<><dt>Why</dt><dd>{g.approval.policyReason}</dd></>)}
+              {g.approval.decision && (<>
+                <dt>Decision</dt>
+                <dd>{g.approval.decision.decision} by {g.approval.decision.approverId} · {timeAgo(g.approval.decision.at)}</dd>
+                {g.approval.decision.comment && (<><dt>Comment</dt><dd>{g.approval.decision.comment}</dd></>)}
+              </>)}
             </dl>
             {g.approval.status === 'Pending' && (
               <div className="form-row">

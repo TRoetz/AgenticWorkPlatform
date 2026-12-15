@@ -216,6 +216,13 @@ export interface ApprovalSummary {
   expiresAt: string;
   status: string;
   version: number;
+  decision?: {
+    approverId: string;
+    decision: string;
+    comment?: string | null;
+    at: string;
+    policyVersion: string;
+  } | null;
 }
 
 export async function getApproval(id: string): Promise<ApprovalSummary> {
