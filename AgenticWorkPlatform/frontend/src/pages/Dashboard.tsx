@@ -10,7 +10,8 @@ export default function DashboardPage() {
   const gates = useQuery({ queryKey: ['orchestration-approvals'], queryFn: listOrchestrationGates });
   const agents = useQuery({ queryKey: ['agents'], queryFn: listAgents });
 
-  const recent = (items.data ?? []).slice(0, 6);
+  // The list is ULID-ascending (creation order); the newest items drive the activity feed.
+  const recent = (items.data ?? []).slice(-6);
   const timelines = useQueries({
     queries: recent.map(item => ({
       queryKey: ['timeline', item.id],
