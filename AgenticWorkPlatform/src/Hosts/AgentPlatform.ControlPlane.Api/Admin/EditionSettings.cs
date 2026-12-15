@@ -132,7 +132,11 @@ public sealed class EditionStore
         var tokenConfigured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(settings.Windshift.ServiceTokenEnvironmentVariable));
         var windshiftConfigured = !string.IsNullOrWhiteSpace(settings.Windshift.BaseUrl) && tokenConfigured;
         var crewKeyConfigured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(settings.Crew.ApiKeyEnvironmentVariable));
-        var crewConfigured = !string.IsNullOrWhiteSpace(settings.Crew.ApiBaseUrl) && !string.IsNullOrWhiteSpace(settings.Crew.McpUrl);
+        // Crew calls cannot authenticate without the key the named variable points at, so a
+        // half-configured crew connection is not "configured" (mirrors the Windshift pattern above).
+        var crewConfigured = !string.IsNullOrWhiteSpace(settings.Crew.ApiBaseUrl)
+            && !string.IsNullOrWhiteSpace(settings.Crew.McpUrl)
+            && crewKeyConfigured;
         return new EditionStatus(
             settings.Edition,
             settings.IsCrewConnected,
@@ -181,7 +185,12 @@ public sealed class EditionStore
             {
                 if (JsonSerializer.Deserialize<EditionSettings>(File.ReadAllText(_path), Json) is { } stored)
                 {
-                    return stored with { Edition = EditionSettings.NormalizeEdition(stored.Edition) };
+                    return stored with
+                    {
+                        Edition = EditionSettings.NormalizeEdition(stored.Edition),
+                        Windshift = stored.Windshift ?? new EditionWindshiftSettings(null, "WINDSHIFT_SERVICE_TOKEN", "default"),
+                        Crew = stored.Crew ?? new EditionCrewSettings(null, null, "CREW_API_KEY"),
+                    };
                 }
             }
             catch (JsonException)

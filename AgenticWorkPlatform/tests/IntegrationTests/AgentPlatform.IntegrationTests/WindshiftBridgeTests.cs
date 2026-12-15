@@ -131,6 +131,9 @@ public sealed class StubWindshift : IHttpClientFactory
     public string GroupsJson { get; set; } =
         """{"groups":[{"id":1,"name":"support-supervisors"}]}""";
 
+    public string WorkspacesJson { get; set; } =
+        """{"data":[{"id":7,"name":"Crew Workspace","key":"CW"}]}""";
+
     public static StubWindshift Default() => new();
 
     public HttpClient CreateClient(string name) => new(new Handler(this));
@@ -184,6 +187,25 @@ public sealed class StubWindshift : IHttpClientFactory
             {
                 status = HttpStatusCode.OK;
                 json = owner.GroupsJson;
+            }
+            else if (path.EndsWith("/rest/api/v1/workspaces", StringComparison.Ordinal))
+            {
+                status = HttpStatusCode.OK;
+                json = owner.WorkspacesJson;
+            }
+            else if (path.Contains("/rest/api/v1/workspaces/", StringComparison.Ordinal))
+            {
+                var requestedId = path.Split('/').Last();
+                if (requestedId == "7")
+                {
+                    status = HttpStatusCode.OK;
+                    json = """{"id":7,"name":"Crew Workspace","key":"CW"}""";
+                }
+                else
+                {
+                    status = HttpStatusCode.NotFound;
+                    json = "{}";
+                }
             }
             else
             {

@@ -60,6 +60,15 @@ export default function AdministrationPage() {
     crewMcp: crewMcp ?? ed?.crewMcpUrl ?? '',
     crewKeyVar: crewKeyVar ?? ed?.crewApiKeyEnvironmentVariable ?? '',
   };
+  // CrewAI is optional inside a crewConnected deployment: unset is informational (neutral),
+  // half-configured is a misconfiguration (warning), complete is success.
+  const crewPartial = !ed?.crewConfigured
+    && !!(ed?.crewApiBaseUrl || ed?.crewMcpUrl || ed?.crewApiKeyConfigured);
+  const crewBadge = ed?.crewConfigured
+    ? { state: 'badge-success', label: 'Crew endpoints set' }
+    : crewPartial
+      ? { state: 'badge-warning', label: 'Crew endpoints incomplete' }
+      : { state: '', label: 'Crew endpoints not set' };
 
   const saveEdition = useMutation({
     mutationFn: () => updateEdition({
@@ -130,8 +139,8 @@ export default function AdministrationPage() {
                   <span className={`badge ${ed?.identityBridgeActive ? 'badge-success' : ''}`}>
                     {ed?.identityBridgeActive ? 'Identity bridge active' : 'Identity bridge inactive'}
                   </span>
-                  <span className={`badge ${ed?.crewConfigured ? 'badge-success' : 'badge-error'}`}>
-                    {ed?.crewConfigured ? 'Crew endpoints set' : 'Crew endpoints missing'}
+                  <span className={`badge ${crewBadge.state}`}>
+                    {crewBadge.label}
                   </span>
                 </div>
                 <div className="field">
