@@ -646,6 +646,19 @@
           "AgentPlatform.SharedKernel": "[1.0.0, )"
         }
       },
+      "agentplatform.integrations.mcp": {
+        "type": "Project",
+        "dependencies": {
+          "AgentPlatform.ToolGateway": "[1.0.0, )",
+          "ModelContextProtocol": "[2.4.0, )"
+        }
+      },
+      "agentplatform.integrations.playbookmcp": {
+        "type": "Project",
+        "dependencies": {
+          "ModelContextProtocol": "[2.4.0, )"
+        }
+      },
       "agentplatform.orchestration.durable": {
         "type": "Project",
         "dependencies": {

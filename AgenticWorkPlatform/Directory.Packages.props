@@ -33,6 +33,8 @@
     <!-- ADR-0007: MCP C# SDK. -->
     <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+    <!-- Generic host for the stdio playbook MCP server (ADR-0007). -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
     <PackageVersion Include="Microsoft.DurableTask.Client.AzureManaged" Version="1.28.0" />
     <PackageVersion Include="Microsoft.DurableTask.Worker.AzureManaged" Version="1.28.0" />
   </ItemGroup>

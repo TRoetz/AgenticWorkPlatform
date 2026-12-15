@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 using AgentPlatform.ControlPlane.Api.AgentCatalog;
 using AgentPlatform.ControlPlane.Api.Auth;
 using AgentPlatform.ControlPlane.Api.Planning;
+using AgentPlatform.AgentRuntime.Maf;
+using AgentPlatform.Integrations.Mcp;
 using AgentPlatform.AgentRuntime.Abstractions;
 using AgentPlatform.Evidence.Domain;
 using AgentPlatform.Governance.Domain;
@@ -39,10 +41,26 @@ builder.Services.AddSingleton(agentCatalog);
 // the live store — crew syncs its roles into it — config is only the bootstrap.
 agentCatalog.SeedFromConfig(builder.Configuration.GetSection("Ai:AgentInstructions")
     .GetChildren().Select(child => new KeyValuePair<string, string>(child.Key, child.Value ?? string.Empty)));
-builder.Services.AddSingleton<ToolRegistry>();
+// Playbook MCP server: when the genericised standards package is present, its read-only tools are
+// registered for governed use and served through a lazily connected stdio MCP adapter.
+var toolRegistry = new ToolRegistry();
+var playbookRoot = PlaybookWiring.ResolveRoot(builder.Configuration);
+var playbookServerDll = Path.Combine(AppContext.BaseDirectory, "AgentPlatform.Integrations.PlaybookMcp.dll");
+var playbookAvailable = playbookRoot is not null && File.Exists(playbookServerDll);
+if (playbookAvailable)
+{
+    foreach (var spec in PlaybookWiring.Catalog)
+    {
+        toolRegistry.Register(new ToolRegistration(spec.Name, ToolClass.ReadInternal, PlaybookWiring.ServerId, ToolReviewState.Approved, Idempotent: true));
+    }
+}
+
+builder.Services.AddSingleton(toolRegistry);
 builder.Services.AddSingleton<IPolicyDecisionPoint, DefaultPolicyDecisionPoint>();
 builder.Services.AddSingleton<SideEffectLedger>();
-builder.Services.AddSingleton<IToolAdapter, UnconfiguredToolAdapter>();
+builder.Services.AddSingleton<IToolAdapter>(sp => playbookAvailable
+    ? new LazyMcpToolAdapter("playbook", "dotnet", [playbookServerDll, "--root", playbookRoot!], sp.GetRequiredService<ILoggerFactory>().CreateLogger<LazyMcpToolAdapter>())
+    : new UnconfiguredToolAdapter());
 builder.Services.AddSingleton<AgentPlatform.ToolGateway.ToolGateway>();
 builder.Services.AddSingleton<OrchestrationExecutionCoordinator>();
 builder.Services.AddSingleton<OrchestrationRunStore>();
@@ -59,7 +77,7 @@ if (wantFakeRuntime)
 }
 else if (!string.IsNullOrWhiteSpace(aiEndpoint))
 {
-    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, aiEndpoint, sp.GetRequiredService<AgentCatalogStore>()));
+    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, aiEndpoint, sp.GetRequiredService<AgentCatalogStore>(), sp.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(), playbookAvailable));
 }
 
 var persistenceProvider = builder.Configuration["Persistence:Provider"] ?? "InMemory";
@@ -297,7 +315,7 @@ api.MapPut("/agents/definitions/{key}", (string key, AgentCatalogUpsertRequest b
 api.MapDelete("/agents/definitions/{key}", (string key, HttpContext http, AgentCatalogStore store) =>
     AgentEndpoints.DeleteAsync(key, http, store));
 
-static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint, AgentCatalogStore catalog)
+static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint, AgentCatalogStore catalog, ToolGateway gateway, bool playbookTools)
 {
     var ai = configuration.GetSection("Ai");
     var model = ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
@@ -323,8 +341,9 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, stri
 
     // Catalog (crew-synced / API-managed) wins over the static config value; config
     // remains the fallback for catalogs that were never seeded.
+    RunToolFactory? tools = playbookTools ? session => PlaybookWiring.CreateAgentTools(gateway, session) : null;
     return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(chat, model, definition =>
-        catalog.InstructionsFor(definition.Name) ?? instructions.GetValueOrDefault(definition.Name, string.Empty));
+        catalog.InstructionsFor(definition.Name) ?? instructions.GetValueOrDefault(definition.Name, string.Empty), tools);
 }
 
 static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bool fakeRuntime, string? aiEndpoint, IServiceProvider services)
@@ -486,3 +505,141 @@ internal static class Auth
         return true;
     }
 }
+/// <summary>Connects to the playbook MCP server on first use; host startup never blocks on a child process.</summary>
+internal sealed class LazyMcpToolAdapter(string serverName, string command, IReadOnlyList<string> arguments, ILogger<LazyMcpToolAdapter> logger) : IToolAdapter, IAsyncDisposable
+{
+    private readonly SemaphoreSlim _connect = new(1, 1);
+    private McpSdkToolAdapter? _inner;
+
+    public async Task<string> InvokeAsync(string toolName, string normalizedArguments, string idempotencyKey, CancellationToken cancellationToken)
+    {
+        var inner = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+        return await inner.InvokeAsync(toolName, normalizedArguments, idempotencyKey, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<McpSdkToolAdapter> ConnectAsync(CancellationToken cancellationToken)
+    {
+        if (_inner is not null)
+        {
+            return _inner;
+        }
+
+        await _connect.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_inner is not null)
+            {
+                return _inner;
+            }
+
+            _inner = await McpSdkToolAdapter.ConnectStdioAsync(serverName, command, arguments, cancellationToken).ConfigureAwait(false);
+#pragma warning disable CA1848, CA1873
+            logger.LogInformation("Connected to MCP server '{Server}'.", serverName);
+#pragma warning restore CA1848, CA1873
+            return _inner;
+        }
+        catch (Exception ex)
+        {
+#pragma warning disable CA1848
+            logger.LogError(ex, "Failed to connect to MCP server '{Server}'; tool calls will fail until the next attempt.", serverName);
+#pragma warning restore CA1848
+            throw;
+        }
+        finally
+        {
+            _connect.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_inner is not null)
+        {
+            await _inner.DisposeAsync().ConfigureAwait(false);
+        }
+
+        _connect.Dispose();
+    }
+}
+
+/// <summary>Playbook tool catalog and agent-facing wiring; the single source of truth shared by registry registration and run-time tool schemas.</summary>
+internal static class PlaybookWiring
+{
+    public const string ServerId = "playbook";
+    public const string ResourcePrefix = "playbook://";
+
+    internal sealed record ToolSpec(string Name, string Description);
+
+    // Names and descriptions must match the tools exposed by AgentPlatform.Integrations.PlaybookMcp.
+    internal static readonly ToolSpec[] Catalog =
+    [
+        new("playbook.list_volumes", "List the playbook volumes (standards domains) with their file counts."),
+        new("playbook.search", "Search the engineering playbook for a topic; returns matching sections ranked by relevance, each with its file path and section number. Search before fetching: results tell you exactly which file and section to read."),
+        new("playbook.get_file", "Return the full markdown of one playbook file by package-relative path (for example 'Volume 5 - Application Engineering Standards/1. .NET and C# Standards.md')."),
+        new("playbook.get_section", "Extract one numbered section (e.g. '7.2') from a playbook file; cite exact standard text with this."),
+    ];
+
+    /// <summary>Configured root wins; otherwise walk up from the app base directory looking for a playbook package.</summary>
+    public static string? ResolveRoot(IConfiguration configuration)
+    {
+        var configured = configuration["Playbook:Root"];
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return Path.GetFullPath(configured);
+        }
+
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var depth = 0; dir is not null && depth < 10; depth++)
+        {
+            var candidate = Path.Combine(dir.FullName, "playbook", "manifest.json");
+            if (File.Exists(candidate))
+            {
+                return Path.GetFullPath(Path.Combine(dir.FullName, "playbook"));
+            }
+
+            dir = dir.Parent;
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<AITool> CreateAgentTools(ToolGateway gateway, RunToolSession session)
+    {
+        var invoker = new PlaybookToolInvoker(gateway, session);
+        var type = typeof(PlaybookToolInvoker);
+        return
+        [
+            AIFunctionFactory.Create(type.GetMethod(nameof(PlaybookToolInvoker.ListVolumes))!, invoker, "playbook.list_volumes", Catalog[0].Description),
+            AIFunctionFactory.Create(type.GetMethod(nameof(PlaybookToolInvoker.Search))!, invoker, "playbook.search", Catalog[1].Description),
+            AIFunctionFactory.Create(type.GetMethod(nameof(PlaybookToolInvoker.GetFile))!, invoker, "playbook.get_file", Catalog[2].Description),
+            AIFunctionFactory.Create(type.GetMethod(nameof(PlaybookToolInvoker.GetSection))!, invoker, "playbook.get_section", Catalog[3].Description),
+        ];
+    }
+}
+
+/// <summary>Governed tool wrappers: every call flows through the tool gateway with the run's capability grant; receipts become evidence.</summary>
+public sealed class PlaybookToolInvoker(ToolGateway gateway, RunToolSession session)
+{
+    public Task<string> ListVolumes(CancellationToken cancellationToken) => InvokeAsync("playbook.list_volumes", "{}", cancellationToken);
+
+    public Task<string> Search(string query, CancellationToken cancellationToken) =>
+        InvokeAsync("playbook.search", JsonSerializer.Serialize(new { query }), cancellationToken);
+
+    public Task<string> GetFile(string path, CancellationToken cancellationToken) =>
+        InvokeAsync("playbook.get_file", JsonSerializer.Serialize(new { path }), cancellationToken);
+
+    public Task<string> GetSection(string path, string section, CancellationToken cancellationToken) =>
+        InvokeAsync("playbook.get_section", JsonSerializer.Serialize(new { path, section }), cancellationToken);
+
+    private async Task<string> InvokeAsync(string toolName, string arguments, CancellationToken cancellationToken)
+    {
+        var result = await gateway.InvokeAsync(
+            new ToolCall(toolName, PlaybookWiring.ResourcePrefix, Classification.Internal, arguments, session.AgentId, session.Grant, null, null),
+            cancellationToken).ConfigureAwait(false);
+        session.RecordCall(result.Receipt);
+        return result.Outcome == ToolOutcome.Completed
+            ? result.Output ?? string.Empty
+            : $"Tool '{toolName}' did not complete: {result.Reason}";
+    }
+}
+

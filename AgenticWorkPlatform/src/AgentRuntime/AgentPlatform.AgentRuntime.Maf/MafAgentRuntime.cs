@@ -30,21 +30,39 @@ public sealed class MafAgentRuntime : IPlatformAgentRuntime
     private readonly IChatClient _chat;
     private readonly string _model;
     private readonly Func<AgentDefinitionRef, string> _instructions;
+    private readonly RunToolFactory? _toolFactory;
 
-    public MafAgentRuntime(IChatClient chat, string modelAlias, Func<AgentDefinitionRef, string> instructions)
+    public MafAgentRuntime(IChatClient chat, string modelAlias, Func<AgentDefinitionRef, string> instructions, RunToolFactory? toolFactory = null)
     {
         _chat = chat;
         _model = modelAlias;
         _instructions = instructions;
+        _toolFactory = toolFactory;
     }
 
     public async Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var agent = new ChatClientAgent(_chat, $"{ComposeInstructions(request, _instructions)}\n{EnvelopeInstructions}", request.Agent.Name);
+        var session = new RunToolSession(request.CapabilityGrant, request.Agent.Name);
+        var tools = _toolFactory?.Invoke(session);
+        IList<AITool>? agentTools = tools is { Count: > 0 } ? [.. tools] : null;
+        var agent = new ChatClientAgent(_chat, $"{ComposeInstructions(request, _instructions)}\n{EnvelopeInstructions}", request.Agent.Name, tools: agentTools);
         var response = await agent.RunAsync(request.Objective, cancellationToken: cancellationToken).ConfigureAwait(false);
-        var usage = new AgentUsage(_model, response.Usage?.InputTokenCount ?? 0, response.Usage?.OutputTokenCount ?? 0, 0, 0m, "NZD");
-        return Parse(response.Text, usage);
+        var usage = new AgentUsage(_model, response.Usage?.InputTokenCount ?? 0, response.Usage?.OutputTokenCount ?? 0, session.ToolCalls, 0m, "NZD");
+        return MergeToolReceipts(Parse(response.Text, usage), session);
+    }
+
+    /// <summary>Tool receipts become evidence of the run; duplicate ids (ledger replays) are dropped.</summary>
+    private static AgentRunResult MergeToolReceipts(AgentRunResult result, RunToolSession session)
+    {
+        if (session.Receipts.Count == 0)
+        {
+            return result;
+        }
+
+        var seen = new HashSet<string>(result.Evidence.Select(e => e.EvidenceId), StringComparer.Ordinal);
+        var extra = session.Receipts.Where(r => seen.Add(r.EvidenceId)).ToList();
+        return extra.Count == 0 ? result : result with { Evidence = [.. result.Evidence, .. extra] };
     }
 
     /// <summary>A per-request system prompt (from project configuration) wins over the configured role instructions.</summary>

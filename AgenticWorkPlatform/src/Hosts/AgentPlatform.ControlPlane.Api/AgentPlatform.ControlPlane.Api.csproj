@@ -19,6 +19,8 @@
     <ProjectReference Include="..\..\Evidence\AgentPlatform.Evidence.Domain\AgentPlatform.Evidence.Domain.csproj" />
     <ProjectReference Include="..\..\AgentRuntime\AgentPlatform.AgentRuntime.Abstractions\AgentPlatform.AgentRuntime.Abstractions.csproj" />
     <ProjectReference Include="..\..\Integrations\AgentPlatform.ToolGateway\AgentPlatform.ToolGateway.csproj" />
+    <ProjectReference Include="..\..\Integrations\AgentPlatform.Integrations.Mcp\AgentPlatform.Integrations.Mcp.csproj" />
+    <ProjectReference Include="..\..\Integrations\AgentPlatform.Integrations.PlaybookMcp\AgentPlatform.Integrations.PlaybookMcp.csproj" />
     <ProjectReference Include="..\..\Orchestration\AgentPlatform.Orchestration.Durable\AgentPlatform.Orchestration.Durable.csproj" />
   </ItemGroup>
 </Project>

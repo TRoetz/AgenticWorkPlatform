@@ -21,6 +21,7 @@
     <Project Path="src/Integrations/AgentPlatform.ToolGateway/AgentPlatform.ToolGateway.csproj" />
     <Project Path="src/Integrations/AgentPlatform.Integrations.Mcp/AgentPlatform.Integrations.Mcp.csproj" />
     <Project Path="src/Integrations/AgentPlatform.Integrations.ExternalRead/AgentPlatform.Integrations.ExternalRead.csproj" />
+    <Project Path="src/Integrations/AgentPlatform.Integrations.PlaybookMcp/AgentPlatform.Integrations.PlaybookMcp.csproj" />
   </Folder>
   <Folder Name="/src/Orchestration/">
     <Project Path="src/Orchestration/AgentPlatform.Orchestration.Durable/AgentPlatform.Orchestration.Durable.csproj" />
