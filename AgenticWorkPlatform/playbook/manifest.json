@@ -1,0 +1,35 @@
+{
+  "name": "Engineering Playbook",
+  "version": "1.0.0",
+  "description": "Genericised engineering standards served to governed agents through the playbook MCP tools.",
+  "groups": [
+    {
+      "name": "Volume 1 - Platform & Cloud Engineering",
+      "files": [
+        { "path": "Volume 1 - Platform & Cloud Engineering/1. Platform Engineering Standards.md", "title": "Platform Engineering Standards" },
+        { "path": "Volume 1 - Platform & Cloud Engineering/2. Cloud Infrastructure Standards.md", "title": "Cloud Infrastructure Standards" }
+      ]
+    },
+    {
+      "name": "Volume 2 - Application Engineering",
+      "files": [
+        { "path": "Volume 2 - Application Engineering/1. .NET and C# Standards.md", "title": ".NET and C# Standards" },
+        { "path": "Volume 2 - Application Engineering/2. API Design Standards.md", "title": "API Design Standards" }
+      ]
+    },
+    {
+      "name": "Volume 3 - Security & DevSecOps",
+      "files": [
+        { "path": "Volume 3 - Security & DevSecOps/1. Secure Development Standards.md", "title": "Secure Development Standards" },
+        { "path": "Volume 3 - Security & DevSecOps/2. Secrets and Key Management.md", "title": "Secrets and Key Management" }
+      ]
+    },
+    {
+      "name": "Volume 4 - Delivery & Operations",
+      "files": [
+        { "path": "Volume 4 - Delivery & Operations/1. Release and Deployment Standards.md", "title": "Release and Deployment Standards" },
+        { "path": "Volume 4 - Delivery & Operations/2. Observability and Incident Standards.md", "title": "Observability and Incident Standards" }
+      ]
+    }
+  ]
+}

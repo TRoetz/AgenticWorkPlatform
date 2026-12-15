@@ -202,4 +202,23 @@ public class PlaybookLibraryTests : IDisposable
             Directory.Delete(noMdRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void RefreshIfChanged_picks_up_edits_and_new_files()
+    {
+        var library = PlaybookLibrary.Load(_tempRoot);
+
+        WriteFile("Volume 1 - Core/1. Standards.md", "# 1. Core Standards\n\nRevised guidance.\n");
+        library.RefreshIfChanged();
+        library.GetFile("Volume 1 - Core/1. Standards.md").Should().Contain("Revised guidance.");
+
+        WriteFile("Volume 3 - Delivery/9. Runbooks.md", "# 9. Runbooks\n\nOperational runbooks for incidents.\n");
+        library.RefreshIfChanged();
+        library.GetFile("Volume 3 - Delivery/9. Runbooks.md").Should().Contain("Operational runbooks");
+        library.Search("runbooks", limit: 5).Should().NotBeEmpty();
+
+        // No change on disk: refresh is a no-op and the snapshot stays intact.
+        library.RefreshIfChanged();
+        library.GetFile("Volume 3 - Delivery/9. Runbooks.md").Should().Contain("Operational runbooks");
+    }
 }

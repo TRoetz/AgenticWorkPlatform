@@ -289,6 +289,7 @@ export interface AgentCatalogEntry {
   maxToolCalls: number | null;
   maxCost: number | null;
   updatedAt: string;
+  playbookVolumes: string[] | null;
 }
 
 export interface AgentCatalogUpsert {
@@ -299,6 +300,7 @@ export interface AgentCatalogUpsert {
   maxTokens?: number | null;
   maxToolCalls?: number | null;
   maxCost?: number | null;
+  playbookVolumes?: string[] | null;
 }
 
 export async function listAgents(): Promise<AgentCatalogEntry[]> {
@@ -307,6 +309,39 @@ export async function listAgents(): Promise<AgentCatalogEntry[]> {
 
 export async function upsertAgent(key: string, body: AgentCatalogUpsert): Promise<AgentCatalogEntry> {
   return request(`/agents/definitions/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify(body) });
+}
+
+/* Playbook package */
+export interface PlaybookFileEntry {
+  path: string;
+  title: string;
+  bytes: number;
+}
+
+export interface PlaybookVolume {
+  name: string;
+  files: PlaybookFileEntry[];
+}
+
+export interface PlaybookListing {
+  root: string | null;
+  volumes: PlaybookVolume[];
+}
+
+export async function getPlaybook(): Promise<PlaybookListing> {
+  return request('/playbook');
+}
+
+export async function getPlaybookFile(path: string): Promise<{ path: string; title: string; content: string }> {
+  return request(`/playbook/file?path=${encodeURIComponent(path)}`);
+}
+
+export async function savePlaybookFile(path: string, content: string): Promise<{ path: string; bytes: number }> {
+  return request('/playbook/file', { method: 'PUT', body: JSON.stringify({ path, content }) });
+}
+
+export async function createPlaybookFile(path: string, content: string): Promise<{ path: string; bytes: number }> {
+  return request('/playbook/file', { method: 'POST', body: JSON.stringify({ path, content }) });
 }
 
 /* Platform approvals */

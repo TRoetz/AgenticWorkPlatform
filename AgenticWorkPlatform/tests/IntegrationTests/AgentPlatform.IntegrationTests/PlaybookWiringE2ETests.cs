@@ -107,9 +107,9 @@ public class PlaybookWiringE2ETests : IAsyncLifetime
         var session = new RunToolSession(Grant(ToolNames), "test-agent");
         var invoker = new PlaybookToolInvoker(_gateway, session);
 
-        var result = await invoker.Search("key vault", CancellationToken.None);
+        var result = await invoker.Search("secret rotation", CancellationToken.None);
 
-        result.Should().Contain("Key Vault", because: "the query matches the Key Vault standard file and its sections.");
+        result.Should().Contain("rotate", because: "the query matches the Rotation section of the secrets standard.");
         session.ToolCalls.Should().Be(1);
         session.Receipts.Should().HaveCount(1);
     }
@@ -121,9 +121,9 @@ public class PlaybookWiringE2ETests : IAsyncLifetime
         var invoker = new PlaybookToolInvoker(_gateway, session);
 
         var text = await invoker.GetSection(
-            "Volume 4 - Integration Architecture Standards/7. Key Vault and Managed Identity.md", "7.1", CancellationToken.None);
+            "Volume 3 - Security & DevSecOps/2. Secrets and Key Management.md", "3", CancellationToken.None);
 
-        text.Should().Contain("Key Vault", because: "section 7.1 is 'Key Vault Principles'.");
+        text.Should().Contain("Secrets rotate automatically", because: "section 3 is the Rotation standard.");
         session.ToolCalls.Should().BeGreaterThanOrEqualTo(1);
     }
 
@@ -183,12 +183,12 @@ public sealed class PlaybookHostWiringTests : IClassFixture<ApiFactory>
         var session = new RunToolSession(grant, "test-agent");
         var invoker = new PlaybookToolInvoker(gateway, session);
 
-        var search = await invoker.Search("key vault", CancellationToken.None);
+        var search = await invoker.Search("secret rotation", CancellationToken.None);
         var section = await invoker.GetSection(
-            "Volume 4 - Integration Architecture Standards/7. Key Vault and Managed Identity.md", "7.1", CancellationToken.None);
+            "Volume 3 - Security & DevSecOps/2. Secrets and Key Management.md", "3", CancellationToken.None);
 
-        search.Should().Contain("Key Vault", because: "the host's lazy MCP adapter served a real search from the playbook package.");
-        section.Should().Contain("Key Vault", because: "section 7.1 is 'Key Vault Principles'.");
+        search.Should().Contain("rotate", because: "the host's lazy MCP adapter served a real search from the playbook package.");
+        section.Should().Contain("Secrets rotate automatically", because: "section 3 is the Rotation standard.");
         session.ToolCalls.Should().Be(2);
         session.Receipts.Should().HaveCount(2, because: "both calls completed and produced gateway receipts.");
     }

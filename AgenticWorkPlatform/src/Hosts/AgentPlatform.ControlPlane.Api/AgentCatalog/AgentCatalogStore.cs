@@ -19,7 +19,9 @@ public sealed record AgentCatalogEntry(
     long? MaxTokens,
     int? MaxToolCalls,
     decimal? MaxCost,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    /// <summary>Playbook volumes assigned to this persona; the runtime grounds the agent in them when playbook tools are live.</summary>
+    IReadOnlyList<string>? PlaybookVolumes = null);
 
 /// <summary>Body of PUT /api/v1/agents/{key}; the sync_agents MCP tool carries the same fields per agent.</summary>
 public sealed record AgentCatalogUpsertRequest(
@@ -29,7 +31,8 @@ public sealed record AgentCatalogUpsertRequest(
     string? Source,
     long? MaxTokens = null,
     int? MaxToolCalls = null,
-    decimal? MaxCost = null);
+    decimal? MaxCost = null,
+    IReadOnlyList<string>? PlaybookVolumes = null);
 
 /// <summary>
 /// File-backed catalog of agent roles at &lt;Platform:DataDirectory&gt;/agent-catalog.json.
@@ -113,7 +116,8 @@ public sealed class AgentCatalogStore
                 body.MaxTokens,
                 body.MaxToolCalls,
                 body.MaxCost,
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow,
+                body.PlaybookVolumes);
             entries[entry.Key] = entry;
             Save(entries);
             return entry;
@@ -140,7 +144,7 @@ public sealed class AgentCatalogStore
                 var entry = new AgentCatalogEntry(
                     NormalizeKey(key), name.Trim(), description.Trim(), prompt, source,
                     maxTokens ?? previous?.MaxTokens, maxToolCalls ?? previous?.MaxToolCalls, maxCost ?? previous?.MaxCost,
-                    DateTimeOffset.UtcNow);
+                    DateTimeOffset.UtcNow, previous?.PlaybookVolumes);
                 wanted.Add(entry.Key);
                 entries[entry.Key] = entry;
             }

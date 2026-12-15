@@ -60,6 +60,7 @@ if (playbookAvailable)
 }
 
 builder.Services.AddSingleton(toolRegistry);
+builder.Services.AddSingleton(new PlaybookPackage(playbookRoot));
 builder.Services.AddSingleton<IPolicyDecisionPoint, DefaultPolicyDecisionPoint>();
 builder.Services.AddSingleton<SideEffectLedger>();
 builder.Services.AddSingleton<IToolAdapter>(sp => playbookAvailable
@@ -350,7 +351,20 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, stri
     // remains the fallback for catalogs that were never seeded.
     RunToolFactory? tools = playbookTools ? session => PlaybookWiring.CreateAgentTools(gateway, session) : null;
     return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(chat, model, definition =>
-        catalog.InstructionsFor(definition.Name) ?? instructions.GetValueOrDefault(definition.Name, string.Empty), tools);
+        BuildSystemPrompt(catalog, instructions, definition.Name, playbookTools), tools);
+}
+
+/// <summary>Catalog/config persona prompt, plus the playbook-volume grounding directive when the persona is assigned volumes and the tools are live.</summary>
+static string BuildSystemPrompt(AgentCatalogStore catalog, IReadOnlyDictionary<string, string> instructions, string profile, bool playbookTools)
+{
+    var entry = catalog.Get(profile);
+    var prompt = entry?.SystemPrompt ?? instructions.GetValueOrDefault(profile, string.Empty);
+    if (playbookTools && entry?.PlaybookVolumes is { Count: > 0 })
+    {
+        prompt += $"\n\nAssigned playbook volumes: {string.Join("; ", entry.PlaybookVolumes)}.\nGround your work in these volumes with the playbook tools: playbook.list_volumes to orient, playbook.search to locate, then playbook.get_section or playbook.get_file; cite the exact file path and section number you relied on.";
+    }
+
+    return prompt;
 }
 
 static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bool fakeRuntime, string? aiEndpoint, IServiceProvider services)
@@ -388,6 +402,7 @@ static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bo
 }
 
 PlatformEndpoints.Map(api);
+PlaybookEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);
 ProjectEndpoints.Map(api);

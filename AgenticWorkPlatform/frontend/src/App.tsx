@@ -3,6 +3,7 @@ import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { listProjects } from './api/client';
 import AgentsPage from './pages/Agents';
+import PlaybookPage from './pages/Playbook';
 import ApprovalsPage from './pages/Approvals';
 import DashboardPage from './pages/Dashboard';
 import EvidencePage from './pages/Evidence';
@@ -26,6 +27,7 @@ const ICONS: Record<string, string> = {
   evidence: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8',
   workflows: 'M3 3h6v6H3z M15 15h6v6h-6z M9 6h6a3 3 0 0 1 3 3v6',
   planning: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 13h6M9 17h4',
+  playbook: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20 M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z',
 };
 
 function Icon({ name }: { name: string }) {
@@ -56,6 +58,7 @@ function Sidebar() {
         <NavLink to="/projects"><Icon name="folder" /> Projects</NavLink>
         <NavLink to="/planning"><Icon name="planning" /> Planning</NavLink>
         <NavLink to="/agents"><Icon name="agents" /> Agents</NavLink>
+        <NavLink to="/playbook"><Icon name="playbook" /> Playbook</NavLink>
         <NavLink to="/approvals"><Icon name="approvals" /> Approvals</NavLink>
         <NavLink to="/evidence"><Icon name="evidence" /> Evidence</NavLink>
         <NavLink to="/workflows"><Icon name="workflows" /> Workflows</NavLink>
@@ -105,6 +108,7 @@ const TITLES: Array<[RegExp, string]> = [
   [/^\/planning/, 'Planning'],
   [/^\/work-items\//, 'Work item'],
   [/^\/agents/, 'Agents'],
+  [/^\/playbook/, 'Playbook'],
   [/^\/approvals/, 'Approvals'],
   [/^\/evidence/, 'Evidence'],
   [/^\/workflows/, 'Workflows'],
@@ -139,6 +143,7 @@ function Shell() {
             <Route path="/planning/:id" element={<PlanningSessionPage />} />
             <Route path="/work-items/:id" element={<WorkItemPage />} />
             <Route path="/agents" element={<AgentsPage />} />
+            <Route path="/playbook" element={<PlaybookPage />} />
             <Route path="/approvals" element={<ApprovalsPage />} />
             <Route path="/evidence" element={<EvidencePage />} />
             <Route path="/workflows" element={<WorkflowsPage />} />

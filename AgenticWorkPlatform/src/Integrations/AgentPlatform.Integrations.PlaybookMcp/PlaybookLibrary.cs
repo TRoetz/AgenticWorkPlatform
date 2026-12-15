@@ -22,10 +22,14 @@ public sealed partial class PlaybookLibrary
     [GeneratedRegex(@"^(#{1,6})\s+(?:(\d+(?:\.\d+)*)\.?\s+)?(.+?)\s*$")]
     private static partial Regex HeadingRegex();
 
-    private readonly Dictionary<string, string> _files;
-    private readonly Dictionary<string, List<PlaybookSection>> _sections;
-    private readonly Dictionary<string, string> _fileTitles;
-    private readonly IReadOnlyList<PlaybookVolume> _volumes;
+    private readonly object _gate = new();
+    private Dictionary<string, string> _files;
+    private Dictionary<string, List<PlaybookSection>> _sections;
+    private Dictionary<string, string> _fileTitles;
+    private IReadOnlyList<PlaybookVolume> _volumes;
+    private Dictionary<string, FileStamp> _stamp;
+
+    private sealed record FileStamp(long Ticks, int Length);
 
     private PlaybookLibrary(
         string root,
@@ -39,6 +43,7 @@ public sealed partial class PlaybookLibrary
         _sections = sections;
         _fileTitles = fileTitles;
         _volumes = volumes;
+        _stamp = Stamp(root);
     }
 
     /// <summary>Absolute path of the package root.</summary>
@@ -75,12 +80,70 @@ public sealed partial class PlaybookLibrary
         return new PlaybookLibrary(fullRoot, files, BuildSections(files), ParseFileTitles(manifestText), ParseVolumes(manifestText));
     }
 
+    /// <summary>
+    /// Re-reads the package from disk when any markdown file or the manifest changed since the last load, so edits
+    /// made through the portal become visible to agents without restarting the MCP server. A failed reload keeps
+    /// the previous snapshot.
+    /// </summary>
+    public void RefreshIfChanged()
+    {
+        lock (_gate)
+        {
+            Dictionary<string, FileStamp> current;
+            try
+            {
+                current = Stamp(Root);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+
+            if (current.Count == _stamp.Count && current.All(pair => _stamp.TryGetValue(pair.Key, out var old) && old == pair.Value))
+            {
+                return;
+            }
+
+            try
+            {
+                var reloaded = Load(Root);
+                _files = reloaded._files;
+                _sections = reloaded._sections;
+                _fileTitles = reloaded._fileTitles;
+                _volumes = reloaded._volumes;
+                _stamp = reloaded._stamp;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                // Keep serving the last good snapshot while the package is mid-edit.
+            }
+        }
+    }
+
+    private static Dictionary<string, FileStamp> Stamp(string root)
+    {
+        var stamp = new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase);
+        var manifest = Path.Combine(root, "manifest.json");
+        foreach (var file in new[] { manifest }.Concat(Directory.EnumerateFiles(root, "*.md", SearchOption.AllDirectories)))
+        {
+            var info = new FileInfo(file);
+            stamp[Path.GetRelativePath(root, file).Replace('\\', '/')] = new FileStamp(info.LastWriteTimeUtc.Ticks, (int)info.Length);
+        }
+
+        return stamp;
+    }
+
     /// <summary>Volume groups with their file counts, in manifest order.</summary>
-    public IReadOnlyList<PlaybookVolume> ListVolumes() => _volumes;
+    public IReadOnlyList<PlaybookVolume> ListVolumes()
+    {
+        RefreshIfChanged();
+        return _volumes;
+    }
 
     /// <summary>Full markdown content of one file, addressed by package-relative path.</summary>
     public string GetFile(string path)
     {
+        RefreshIfChanged();
         var relative = ResolveRelative(path);
         return _files.TryGetValue(relative, out var content)
             ? content
@@ -94,6 +157,7 @@ public sealed partial class PlaybookLibrary
     /// </summary>
     public string GetSection(string path, string section)
     {
+        RefreshIfChanged();
         ArgumentException.ThrowIfNullOrWhiteSpace(section);
         var relative = ResolveRelative(path);
         if (!_files.ContainsKey(relative))
@@ -114,6 +178,7 @@ public sealed partial class PlaybookLibrary
     /// <summary>Case-insensitive search across file contents and headings; section hits rank above whole-file hits.</summary>
     public IReadOnlyList<PlaybookSearchHit> Search(string query, int limit = 10)
     {
+        RefreshIfChanged();
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         if (limit is <= 0 or > 50)
         {

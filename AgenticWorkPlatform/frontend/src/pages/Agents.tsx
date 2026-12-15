@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { listAgents, upsertAgent, type AgentCatalogEntry } from '../api/client';
+import { getPlaybook, listAgents, upsertAgent, type AgentCatalogEntry } from '../api/client';
 import { Empty, ErrorNote, Loading, Panel, timeAgo } from '../ui';
 
 const UNLIMITED = 'Unlimited';
@@ -23,7 +23,7 @@ export default function AgentsPage() {
       ) : (
         <table>
           <thead>
-            <tr><th>Key</th><th>Name</th><th>Source</th><th>Max tokens</th><th>Max tool calls</th><th>Max cost</th><th>Updated</th><th /></tr>
+            <tr><th>Key</th><th>Name</th><th>Source</th><th>Max tokens</th><th>Max tool calls</th><th>Max cost</th><th>Playbook</th><th>Updated</th><th /></tr>
           </thead>
           <tbody>
             {agents.data.map(a => (
@@ -34,6 +34,7 @@ export default function AgentsPage() {
                 <td>{fmt(a.maxTokens)}</td>
                 <td>{fmt(a.maxToolCalls)}</td>
                 <td>{fmt(a.maxCost, true)}</td>
+                <td>{a.playbookVolumes?.length ? `${a.playbookVolumes.length} volumes` : '—'}</td>
                 <td>{timeAgo(a.updatedAt)}</td>
                 <td><button className="btn btn-sm" onClick={() => setEditing(a)}>Edit</button></td>
               </tr>
@@ -54,6 +55,8 @@ function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: ()
   const [maxTokens, setMaxTokens] = useState(agent.maxTokens?.toString() ?? '');
   const [maxToolCalls, setMaxToolCalls] = useState(agent.maxToolCalls?.toString() ?? '');
   const [maxCost, setMaxCost] = useState(agent.maxCost?.toString() ?? '');
+  const [volumes, setVolumes] = useState<string[]>(agent.playbookVolumes ?? []);
+  const playbook = useQuery({ queryKey: ['playbook'], queryFn: getPlaybook });
 
   const save = useMutation({
     mutationFn: () => upsertAgent(agent.key, {
@@ -63,6 +66,7 @@ function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: ()
       maxTokens: maxTokens.trim() === '' ? null : Number(maxTokens),
       maxToolCalls: maxToolCalls.trim() === '' ? null : Number(maxToolCalls),
       maxCost: maxCost.trim() === '' ? null : Number(maxCost),
+      playbookVolumes: volumes,
     }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['agents'] });
@@ -91,6 +95,29 @@ function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: ()
         <input placeholder="Max tool calls" inputMode="numeric" value={maxToolCalls} onChange={e => setMaxToolCalls(e.target.value)} />
         <input placeholder="Max cost" inputMode="decimal" value={maxCost} onChange={e => setMaxCost(e.target.value)} />
       </div>
+      <div className="section-title">Playbook volumes</div>
+      {playbook.isLoading ? (
+        <Loading />
+      ) : !playbook.data?.volumes.length ? (
+        <div className="muted">No playbook package configured.</div>
+      ) : (
+        <div className="volume-checks">
+          {playbook.data.volumes.flatMap(volume =>
+            volume.files.length === 0 ? [] : [
+              <label key={volume.name}>
+                <input
+                  type="checkbox"
+                  checked={volumes.includes(volume.name)}
+                  onChange={e =>
+                    setVolumes(prev => (e.target.checked ? [...prev, volume.name] : prev.filter(v => v !== volume.name)))
+                  }
+                />
+                {volume.name}
+              </label>,
+            ],
+          )}
+        </div>
+      )}
       <div style={{ marginTop: '0.6rem' }}>
         <button className="btn btn-sm" onClick={onClose}>Cancel</button>
       </div>
