@@ -23,4 +23,8 @@
     <ProjectReference Include="..\..\Integrations\AgentPlatform.Integrations.PlaybookMcp\AgentPlatform.Integrations.PlaybookMcp.csproj" />
     <ProjectReference Include="..\..\Orchestration\AgentPlatform.Orchestration.Durable\AgentPlatform.Orchestration.Durable.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Out-of-box agent catalog seeded into a fresh App_Data on first start. -->
+    <Content Update="AgentCatalog\agent-catalog.defaults.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

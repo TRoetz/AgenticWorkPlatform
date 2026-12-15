@@ -196,6 +196,51 @@ public sealed class AgentCatalogStore
         }
     }
 
+    /// <summary>
+    /// Seeds entries missing from the live catalog from the bundled out-of-box default
+    /// (AgentCatalog/agent-catalog.defaults.json, copied next to the app): a fresh install
+    /// or a wiped data directory starts with the full persona set. Live entries always win.
+    /// </summary>
+    public int SeedFromDefault(string defaultCatalogPath)
+    {
+        if (!File.Exists(defaultCatalogPath))
+        {
+            return 0;
+        }
+        List<AgentCatalogEntry>? defaults;
+        try
+        {
+            defaults = JsonSerializer.Deserialize<List<AgentCatalogEntry>>(File.ReadAllText(defaultCatalogPath), Json);
+        }
+        catch (JsonException)
+        {
+            return 0;
+        }
+        if (defaults is null || defaults.Count == 0)
+        {
+            return 0;
+        }
+        lock (_gate)
+        {
+            var entries = Load();
+            var seeded = 0;
+            foreach (var entry in defaults)
+            {
+                if (!TryNormalize(entry.Key, out var key) || entries.ContainsKey(key))
+                {
+                    continue;
+                }
+                entries[key] = entry with { Key = key };
+                seeded++;
+            }
+            if (seeded > 0)
+            {
+                Save(entries);
+            }
+            return seeded;
+        }
+    }
+
     private static bool TryNormalize(string key, out string normalized)
     {
         try

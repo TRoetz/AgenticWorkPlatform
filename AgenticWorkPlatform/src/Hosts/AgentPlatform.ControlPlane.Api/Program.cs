@@ -36,6 +36,10 @@ builder.Services.AddSingleton<IApprovalStore>(new FileApprovalStore(Path.Combine
 builder.Services.AddSingleton<IArtifactStore>(new FileArtifactStore(Path.Combine(platformDataDir, "artifacts")));
 var agentCatalog = new AgentCatalogStore(platformDataDir);
 builder.Services.AddSingleton(agentCatalog);
+// Out-of-box personas ship with the app (AgentCatalog/agent-catalog.defaults.json, copied to
+// the output directory): a fresh install or wiped data directory starts with the full persona
+// set instead of an empty catalog. Live entries always win over the bundled defaults.
+agentCatalog.SeedFromDefault(Path.Combine(AppContext.BaseDirectory, "AgentCatalog", "agent-catalog.defaults.json"));
 // Ai:AgentInstructions seeds the catalog for keys it does not define yet, so config-
 // defined personas are listable and editable through the agents API. The catalog is
 // the live store — crew syncs its roles into it — config is only the bootstrap.
