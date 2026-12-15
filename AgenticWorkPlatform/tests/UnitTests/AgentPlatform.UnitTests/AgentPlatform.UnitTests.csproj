@@ -15,5 +15,6 @@
     <ProjectReference Include="..\..\..\src\Orchestration\AgentPlatform.Orchestration.Durable\AgentPlatform.Orchestration.Durable.csproj" />
     <ProjectReference Include="..\..\..\src\AgentRuntime\AgentPlatform.AgentRuntime.Maf\AgentPlatform.AgentRuntime.Maf.csproj" />
     <ProjectReference Include="..\..\..\src\Integrations\AgentPlatform.Integrations.ExternalRead\AgentPlatform.Integrations.ExternalRead.csproj" />
+    <ProjectReference Include="..\..\..\src\Integrations\AgentPlatform.Integrations.PlaybookMcp\AgentPlatform.Integrations.PlaybookMcp.csproj" />
   </ItemGroup>
 </Project>
