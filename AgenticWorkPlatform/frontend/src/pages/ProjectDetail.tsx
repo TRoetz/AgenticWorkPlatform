@@ -7,6 +7,7 @@ import {
   getProject,
   getProjectDashboard,
   listGoals,
+  listPlanningSessions,
   orchestrateProject,
   runGoal,
   updateProject,
@@ -16,7 +17,7 @@ import {
   type ProjectPackage,
   type WorkItemDto,
 } from '../api/client';
-import { Empty, ErrorNote, Loading, Panel, StatusBadge } from '../ui';
+import { Empty, ErrorNote, Loading, Panel, StatusBadge, timeAgo } from '../ui';
 
 export default function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -132,9 +133,53 @@ export default function ProjectDetailPage() {
       </div>
 
       <div style={{ marginTop: '1rem' }}>
+        <PlanningScopePanel projectId={project.id} />
+      </div>
+
+      <div style={{ marginTop: '1rem' }}>
         <RunHistory projectId={project.id} />
       </div>
     </div>
+  );
+}
+
+function PlanningScopePanel({ projectId }: { projectId: string }) {
+  const sessions = useQuery({ queryKey: ['planning-sessions'], queryFn: listPlanningSessions });
+  const tagged = (sessions.data ?? []).filter(s => s.projectId === projectId);
+  return (
+    <Panel
+      title={`Planning scope (${tagged.length})`}
+      actions={<Link className="btn btn-sm" to={`/planning?new=1&project=${projectId}`}>+ New planning session</Link>}
+    >
+      {sessions.isLoading ? (
+        <Loading />
+      ) : sessions.error ? (
+        <ErrorNote error={sessions.error} />
+      ) : !tagged.length ? (
+        <Empty>No planning sessions tagged under this project yet - the discovery scope worked here feeds the goals.</Empty>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Session</th>
+              <th>Stage</th>
+              <th>Status</th>
+              <th>Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tagged.map(s => (
+              <tr key={s.id}>
+                <td><Link to={`/planning/${s.id}`}>{s.title}</Link></td>
+                <td>{s.stage}</td>
+                <td><StatusBadge state={s.status} /></td>
+                <td className="muted">{timeAgo(s.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
   );
 }
 

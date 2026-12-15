@@ -56,6 +56,9 @@ function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: ()
   const [maxToolCalls, setMaxToolCalls] = useState(agent.maxToolCalls?.toString() ?? '');
   const [maxCost, setMaxCost] = useState(agent.maxCost?.toString() ?? '');
   const [volumes, setVolumes] = useState<string[]>(agent.playbookVolumes ?? []);
+  const [aiEndpoint, setAiEndpoint] = useState(agent.aiEndpoint ?? '');
+  const [aiModel, setAiModel] = useState(agent.aiModel ?? '');
+  const [apiKeyEnvVar, setApiKeyEnvVar] = useState(agent.apiKeyEnvironmentVariable ?? '');
   const playbook = useQuery({ queryKey: ['playbook'], queryFn: getPlaybook });
 
   const save = useMutation({
@@ -67,6 +70,9 @@ function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: ()
       maxToolCalls: maxToolCalls.trim() === '' ? null : Number(maxToolCalls),
       maxCost: maxCost.trim() === '' ? null : Number(maxCost),
       playbookVolumes: volumes,
+      aiEndpoint: aiEndpoint.trim() || null,
+      aiModel: aiModel.trim() || null,
+      apiKeyEnvironmentVariable: apiKeyEnvVar.trim() || null,
     }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['agents'] });
@@ -76,51 +82,63 @@ function AgentEditor({ agent, onClose }: { agent: AgentCatalogEntry; onClose: ()
   });
 
   return (
-    <Panel title={`Edit ${agent.key}`} actions={<button className="btn btn-primary btn-sm" onClick={() => save.mutate()} disabled={save.isPending}>Save</button>}>
-      <div className="field">
-        <label htmlFor={`agent-name-${agent.key}`}>Name</label>
-        <input id={`agent-name-${agent.key}`} value={name} onChange={e => setName(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor={`agent-desc-${agent.key}`}>Description</label>
-        <input id={`agent-desc-${agent.key}`} value={description} onChange={e => setDescription(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor={`agent-prompt-${agent.key}`}>System prompt</label>
-        <textarea id={`agent-prompt-${agent.key}`} value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} />
-      </div>
-      <div className="section-title">Budget caps (blank = unlimited)</div>
-      <div className="repeat-row">
-        <input placeholder="Max tokens" inputMode="numeric" value={maxTokens} onChange={e => setMaxTokens(e.target.value)} />
-        <input placeholder="Max tool calls" inputMode="numeric" value={maxToolCalls} onChange={e => setMaxToolCalls(e.target.value)} />
-        <input placeholder="Max cost" inputMode="decimal" value={maxCost} onChange={e => setMaxCost(e.target.value)} />
-      </div>
-      <div className="section-title">Playbook volumes</div>
-      {playbook.isLoading ? (
-        <Loading />
-      ) : !playbook.data?.volumes.length ? (
-        <div className="muted">No playbook package configured.</div>
-      ) : (
-        <div className="volume-checks">
-          {playbook.data.volumes.flatMap(volume =>
-            volume.files.length === 0 ? [] : [
-              <label key={volume.name}>
-                <input
-                  type="checkbox"
-                  checked={volumes.includes(volume.name)}
-                  onChange={e =>
-                    setVolumes(prev => (e.target.checked ? [...prev, volume.name] : prev.filter(v => v !== volume.name)))
-                  }
-                />
-                {volume.name}
-              </label>,
-            ],
-          )}
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <h2>Edit {agent.key}</h2>
+        <div className="field">
+          <label htmlFor={`agent-name-${agent.key}`}>Name</label>
+          <input id={`agent-name-${agent.key}`} value={name} onChange={e => setName(e.target.value)} />
         </div>
-      )}
-      <div style={{ marginTop: '0.6rem' }}>
-        <button className="btn btn-sm" onClick={onClose}>Cancel</button>
+        <div className="field">
+          <label htmlFor={`agent-desc-${agent.key}`}>Description</label>
+          <input id={`agent-desc-${agent.key}`} value={description} onChange={e => setDescription(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor={`agent-prompt-${agent.key}`}>System prompt</label>
+          <textarea id={`agent-prompt-${agent.key}`} value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} />
+        </div>
+        <div className="section-title">Budget caps (blank = unlimited)</div>
+        <div className="repeat-row">
+          <input placeholder="Max tokens" inputMode="numeric" value={maxTokens} onChange={e => setMaxTokens(e.target.value)} />
+          <input placeholder="Max tool calls" inputMode="numeric" value={maxToolCalls} onChange={e => setMaxToolCalls(e.target.value)} />
+          <input placeholder="Max cost" inputMode="decimal" value={maxCost} onChange={e => setMaxCost(e.target.value)} />
+        </div>
+        <div className="section-title">AI connection (blank = platform default from Administration)</div>
+        <div className="repeat-row">
+          <input className="full" placeholder="Endpoint (OpenAI-compatible /v1 base)" value={aiEndpoint} onChange={e => setAiEndpoint(e.target.value)} />
+          <input placeholder="Model" value={aiModel} onChange={e => setAiModel(e.target.value)} />
+          <input placeholder="API key environment variable" value={apiKeyEnvVar} onChange={e => setApiKeyEnvVar(e.target.value)} />
+        </div>
+        <div className="section-title">Playbook volumes</div>
+        {playbook.isLoading ? (
+          <Loading />
+        ) : !playbook.data?.volumes.length ? (
+          <div className="muted">No playbook package configured.</div>
+        ) : (
+          <div className="volume-checks">
+            {playbook.data.volumes.flatMap(volume =>
+              volume.files.length === 0 ? [] : [
+                <label key={volume.name}>
+                  <input
+                    type="checkbox"
+                    checked={volumes.includes(volume.name)}
+                    onChange={e =>
+                      setVolumes(prev => (e.target.checked ? [...prev, volume.name] : prev.filter(v => v !== volume.name)))
+                    }
+                  />
+                  {volume.name}
+                </label>,
+              ],
+            )}
+          </div>
+        )}
+        <div className="form-actions">
+          <button className="btn btn-primary" onClick={() => save.mutate()} disabled={save.isPending}>
+            {save.isPending ? 'Saving…' : 'Save'}
+          </button>
+          <button className="btn" onClick={onClose}>Cancel</button>
+        </div>
       </div>
-    </Panel>
+    </div>
   );
 }

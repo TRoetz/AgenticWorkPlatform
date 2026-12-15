@@ -22,6 +22,12 @@ public static class PlanningEndpoints
         api.MapGet("/planning/sessions/{id}", (string id, HttpContext http, PlanningSessionService service) =>
             GetAsync(id, http, service));
 
+        api.MapGet("/planning/project-options", (HttpContext http, EditionPlanningProjectSource projects, CancellationToken ct) =>
+            ProjectOptionsAsync(http, projects, ct));
+
+        api.MapPut("/planning/sessions/{id}/project", (string id, UpdatePlanningSessionProjectRequest body, HttpContext http, PlanningSessionService service, CancellationToken ct) =>
+            SetProjectAsync(id, body, http, service, ct));
+
         api.MapPost("/planning/sessions/{id}/turn", (string id, PlanningTurnRequest body, HttpContext http, PlanningSessionService service, CancellationToken ct) =>
             TurnAsync(id, body, http, service, ct));
 
@@ -48,7 +54,7 @@ public static class PlanningEndpoints
             return UnauthorizedOrForbidden(http);
         }
 
-        var result = await service.CreateAsync(tenantId, body.Title, body.Detail, body.ProblemStatement, ct).ConfigureAwait(false);
+        var result = await service.CreateAsync(tenantId, body.Title, body.Detail, body.ProblemStatement, body.ProjectId, body.ProjectSource, ct).ConfigureAwait(false);
         return result.IsSuccess
             ? Results.Created($"/api/v1/planning/sessions/{result.Value!.Id}", result.Value)
             : Problems.From(result.Error!);
@@ -192,6 +198,27 @@ public static class PlanningEndpoints
         return result.IsSuccess
             ? Results.File(result.Value.Content, result.Value.Artifact.MediaType, fileDownloadName: result.Value.Artifact.Name)
             : Problems.From(result.Error!);
+    }
+
+    private static async Task<IResult> ProjectOptionsAsync(HttpContext http, EditionPlanningProjectSource projects, CancellationToken ct)
+    {
+        if (global::Auth.Resolve(http) is null || !TryTenant(http, out var tenantId))
+        {
+            return UnauthorizedOrForbidden(http);
+        }
+
+        return Results.Ok(await projects.OptionsAsync(tenantId, ct).ConfigureAwait(false));
+    }
+
+    private static async Task<IResult> SetProjectAsync(string id, UpdatePlanningSessionProjectRequest body, HttpContext http, PlanningSessionService service, CancellationToken ct)
+    {
+        if (global::Auth.Resolve(http) is null || !TryTenant(http, out var tenantId))
+        {
+            return UnauthorizedOrForbidden(http);
+        }
+
+        var result = await service.SetProjectAsync(id, tenantId, body.ProjectId, body.ProjectSource, ct).ConfigureAwait(false);
+        return result.IsSuccess ? Results.Ok(result.Value) : Problems.From(result.Error!);
     }
 
     private static IResult UnauthorizedOrForbidden(HttpContext http) =>

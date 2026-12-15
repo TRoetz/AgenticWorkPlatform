@@ -290,6 +290,9 @@ export interface AgentCatalogEntry {
   maxCost: number | null;
   updatedAt: string;
   playbookVolumes: string[] | null;
+  aiEndpoint: string | null;
+  aiModel: string | null;
+  apiKeyEnvironmentVariable: string | null;
 }
 
 export interface AgentCatalogUpsert {
@@ -301,6 +304,64 @@ export interface AgentCatalogUpsert {
   maxToolCalls?: number | null;
   maxCost?: number | null;
   playbookVolumes?: string[] | null;
+  aiEndpoint?: string | null;
+  aiModel?: string | null;
+  apiKeyEnvironmentVariable?: string | null;
+}
+
+/* Administration: platform-wide default AI connection shared by all agents */
+export interface AiConnectionSettings {
+  endpoint: string | null;
+  model: string | null;
+  apiKeyEnvironmentVariable: string;
+  timeoutSeconds: number;
+  keyConfigured: boolean;
+}
+
+export async function getAiConnection(): Promise<AiConnectionSettings> {
+  return request('/admin/ai-connection');
+}
+
+export async function updateAiConnection(body: {
+  endpoint?: string | null;
+  model?: string | null;
+  apiKeyEnvironmentVariable?: string | null;
+  timeoutSeconds?: number | null;
+}): Promise<AiConnectionSettings> {
+  return request('/admin/ai-connection', { method: 'PUT', body: JSON.stringify(body) });
+}
+
+/* Administration: platform edition and Crew/Windshift integration settings */
+export interface EditionStatus {
+  edition: 'standalone' | 'crewConnected';
+  crewConnected: boolean;
+  windshiftBaseUrl: string | null;
+  windshiftServiceTokenEnvironmentVariable: string;
+  windshiftServiceTokenConfigured: boolean;
+  windshiftConfigured: boolean;
+  windshiftTenantId: string;
+  crewApiBaseUrl: string | null;
+  crewMcpUrl: string | null;
+  crewApiKeyEnvironmentVariable: string;
+  crewApiKeyConfigured: boolean;
+  crewConfigured: boolean;
+  identityBridgeActive: boolean;
+}
+
+export async function getEdition(): Promise<EditionStatus> {
+  return request('/admin/edition');
+}
+
+export async function updateEdition(body: {
+  edition: 'standalone' | 'crewConnected';
+  windshiftBaseUrl?: string | null;
+  windshiftServiceTokenEnvironmentVariable?: string | null;
+  windshiftTenantId?: string | null;
+  crewApiBaseUrl?: string | null;
+  crewMcpUrl?: string | null;
+  crewApiKeyEnvironmentVariable?: string | null;
+}): Promise<EditionStatus> {
+  return request('/admin/edition', { method: 'PUT', body: JSON.stringify(body) });
 }
 
 export async function listAgents(): Promise<AgentCatalogEntry[]> {
@@ -520,9 +581,11 @@ export interface PlanningSession {
   artifacts: PlanningArtifact[];
   createdAt: string;
   updatedAt: string;
+  projectId: string | null;
+  projectSource: string | null;
 }
 
-export type PlanningSessionSummary = Pick<PlanningSession, 'id' | 'title' | 'detail' | 'stage' | 'status' | 'updatedAt'>;
+export type PlanningSessionSummary = Pick<PlanningSession, 'id' | 'title' | 'detail' | 'stage' | 'status' | 'updatedAt' | 'projectId' | 'projectSource'>;
 
 export interface PlanningTurnRequest {
   op: PlanningTurnOp;
@@ -535,8 +598,35 @@ export async function createPlanningSession(body: {
   title: string;
   detail: PlanningDetail;
   problemStatement: string;
+  projectId?: string | null;
+  projectSource?: string | null;
 }): Promise<PlanningSession> {
   return request('/planning/sessions', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export interface PlanningProjectOption {
+  id: string;
+  name: string;
+  source: string;
+}
+
+export interface PlanningProjectOptions {
+  edition: string;
+  activeSource: string;
+  windshiftConfigured: boolean;
+  windshiftBaseUrl: string | null;
+  items: PlanningProjectOption[];
+}
+
+export async function getPlanningProjectOptions(): Promise<PlanningProjectOptions> {
+  return request('/planning/project-options');
+}
+
+export async function setPlanningSessionProject(
+  id: string,
+  body: { projectId: string | null; projectSource?: string | null },
+): Promise<PlanningSession> {
+  return request(`/planning/sessions/${encodeURIComponent(id)}/project`, { method: 'PUT', body: JSON.stringify(body) });
 }
 
 export async function listPlanningSessions(): Promise<PlanningSessionSummary[]> {

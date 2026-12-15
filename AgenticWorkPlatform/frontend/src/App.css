@@ -321,6 +321,32 @@
   background: color-mix(in srgb, var(--error) 10%, transparent);
 }
 
+/* Edition selection cards (Administration) */
+.edition-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.edition-option input {
+  margin-top: 0.25rem;
+}
+
+.edition-option span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.edition-option-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
 .badge-running {
   color: var(--info);
   border-color: color-mix(in srgb, var(--info) 40%, transparent);

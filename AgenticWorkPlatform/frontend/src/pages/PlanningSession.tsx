@@ -3,10 +3,12 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   finalizePlanningSession,
+  getPlanningProjectOptions,
   getPlanningSession,
   planningArtifactUrl,
   planningAttachmentUrl,
   planningTurn,
+  setPlanningSessionProject,
   uploadPlanningAttachment,
   type PlanningItem,
   type PlanningProposal,
@@ -34,6 +36,14 @@ export default function PlanningSessionPage() {
     queryClient.invalidateQueries({ queryKey: ['planning-session', id] });
     queryClient.invalidateQueries({ queryKey: ['planning-sessions'] });
   };
+
+  const options = useQuery({ queryKey: ['planning-project-options'], queryFn: getPlanningProjectOptions });
+  const tagProject = useMutation({
+    mutationFn: (vars: { projectId: string | null; projectSource: string | null }) => setPlanningSessionProject(id!, vars),
+    onMutate: () => setNotice(null),
+    onSuccess: invalidate,
+    onError: e => setNotice((e as Error).message),
+  });
 
   const turn = useMutation({
     mutationFn: (body: PlanningTurnRequest) => planningTurn(id!, body),
@@ -71,6 +81,18 @@ export default function PlanningSessionPage() {
         <div className="form-row">
           <StatusBadge state={s.status} />
           <span className="chip">detail: {s.detail}</span>
+          <select
+            aria-label="Project"
+            value={s.projectId ?? ''}
+            disabled={tagProject.isPending}
+            onChange={e => {
+              const selected = options.data?.items.find(o => o.id === e.target.value);
+              tagProject.mutate({ projectId: e.target.value || null, projectSource: selected?.source ?? null });
+            }}
+          >
+            <option value="">No project</option>
+            {options.data?.items.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
           <button
             className="btn btn-primary btn-sm"
             onClick={() => finalize.mutate()}

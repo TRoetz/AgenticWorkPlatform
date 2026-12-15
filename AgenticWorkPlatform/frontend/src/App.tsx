@@ -13,6 +13,7 @@ import ProjectDetailPage from './pages/ProjectDetail';
 import ProjectsPage from './pages/Projects';
 import WorkItemPage from './pages/WorkItem';
 import WorkflowsPage from './pages/Workflows';
+import AdministrationPage from './pages/Administration';
 import './App.css';
 
 const queryClient = new QueryClient({
@@ -28,6 +29,7 @@ const ICONS: Record<string, string> = {
   workflows: 'M3 3h6v6H3z M15 15h6v6h-6z M9 6h6a3 3 0 0 1 3 3v6',
   planning: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 13h6M9 17h4',
   playbook: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20 M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z',
+  administration: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z',
 };
 
 function Icon({ name }: { name: string }) {
@@ -62,6 +64,7 @@ function Sidebar() {
         <NavLink to="/approvals"><Icon name="approvals" /> Approvals</NavLink>
         <NavLink to="/evidence"><Icon name="evidence" /> Evidence</NavLink>
         <NavLink to="/workflows"><Icon name="workflows" /> Workflows</NavLink>
+        <NavLink to="/administration"><Icon name="administration" /> Administration</NavLink>
       </nav>
       <div className="sidebar-section">
         <h4>Projects {projects?.length ? <span className="count">{projects.length}</span> : null}</h4>
@@ -112,6 +115,7 @@ const TITLES: Array<[RegExp, string]> = [
   [/^\/approvals/, 'Approvals'],
   [/^\/evidence/, 'Evidence'],
   [/^\/workflows/, 'Workflows'],
+  [/^\/administration/, 'Administration'],
 ];
 
 function TopBar() {
@@ -147,6 +151,7 @@ function Shell() {
             <Route path="/approvals" element={<ApprovalsPage />} />
             <Route path="/evidence" element={<EvidencePage />} />
             <Route path="/workflows" element={<WorkflowsPage />} />
+            <Route path="/administration" element={<AdministrationPage />} />
           </Routes>
         </main>
       </div>

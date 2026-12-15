@@ -31,13 +31,19 @@ public sealed class MafAgentRuntime : IPlatformAgentRuntime
     private readonly string _model;
     private readonly Func<AgentDefinitionRef, string> _instructions;
     private readonly RunToolFactory? _toolFactory;
+    /// <summary>Optional per-definition connection override (e.g. per-agent endpoint/model/key from the catalog); null uses the shared chat client.</summary>
+    private readonly Func<AgentDefinitionRef, IChatClient?>? _chatResolver;
+    private readonly Func<AgentDefinitionRef, string?>? _modelResolver;
 
-    public MafAgentRuntime(IChatClient chat, string modelAlias, Func<AgentDefinitionRef, string> instructions, RunToolFactory? toolFactory = null)
+    public MafAgentRuntime(IChatClient chat, string modelAlias, Func<AgentDefinitionRef, string> instructions, RunToolFactory? toolFactory = null,
+        Func<AgentDefinitionRef, IChatClient?>? chatResolver = null, Func<AgentDefinitionRef, string?>? modelResolver = null)
     {
         _chat = chat;
         _model = modelAlias;
         _instructions = instructions;
         _toolFactory = toolFactory;
+        _chatResolver = chatResolver;
+        _modelResolver = modelResolver;
     }
 
     public async Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken)
@@ -46,9 +52,11 @@ public sealed class MafAgentRuntime : IPlatformAgentRuntime
         var session = new RunToolSession(request.CapabilityGrant, request.Agent.Name);
         var tools = _toolFactory?.Invoke(session);
         IList<AITool>? agentTools = tools is { Count: > 0 } ? [.. tools] : null;
-        var agent = new ChatClientAgent(_chat, $"{ComposeInstructions(request, _instructions)}\n{EnvelopeInstructions}", request.Agent.Name, tools: agentTools);
+        var chat = _chatResolver?.Invoke(request.Agent) ?? _chat;
+        var model = _modelResolver?.Invoke(request.Agent) ?? _model;
+        var agent = new ChatClientAgent(chat, $"{ComposeInstructions(request, _instructions)}\n{EnvelopeInstructions}", request.Agent.Name, tools: agentTools);
         var response = await agent.RunAsync(request.Objective, cancellationToken: cancellationToken).ConfigureAwait(false);
-        var usage = new AgentUsage(_model, response.Usage?.InputTokenCount ?? 0, response.Usage?.OutputTokenCount ?? 0, session.ToolCalls, 0m, "NZD");
+        var usage = new AgentUsage(model, response.Usage?.InputTokenCount ?? 0, response.Usage?.OutputTokenCount ?? 0, session.ToolCalls, 0m, "NZD");
         return MergeToolReceipts(Parse(response.Text, usage), session);
     }
 

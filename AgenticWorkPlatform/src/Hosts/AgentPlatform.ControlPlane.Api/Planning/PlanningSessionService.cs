@@ -46,6 +46,7 @@ public sealed class PlanningSessionService
     private readonly IOptions<WindshiftOptions> _windshiftOptions;
     private readonly IOptions<WorkloadAuthzGrantOptions> _wagOptions;
     private readonly ILogger<PlanningSessionService> _logger;
+    private readonly EditionPlanningProjectSource _projectSource;
 
     public PlanningSessionService(
         PlanningSessionStore store,
@@ -55,7 +56,8 @@ public sealed class PlanningSessionService
         IConfiguration config,
         IOptions<WindshiftOptions> windshiftOptions,
         IOptions<WorkloadAuthzGrantOptions> wagOptions,
-        ILogger<PlanningSessionService> logger)
+        ILogger<PlanningSessionService> logger,
+        EditionPlanningProjectSource projectSource)
     {
         _store = store;
         _runtime = runtime;
@@ -65,6 +67,7 @@ public sealed class PlanningSessionService
         _windshiftOptions = windshiftOptions;
         _wagOptions = wagOptions;
         _logger = logger;
+        _projectSource = projectSource;
     }
 
     public Result<PlanningSession> Get(string sessionId, string tenantId) =>
@@ -75,7 +78,7 @@ public sealed class PlanningSessionService
     public IReadOnlyList<PlanningSessionSummary> List(string tenantId) =>
         _store.List()
             .Where(session => string.Equals(session.TenantId, tenantId, StringComparison.Ordinal))
-            .Select(session => new PlanningSessionSummary(session.Id, session.Title, session.Detail, session.Stage, session.Status, session.UpdatedAt))
+            .Select(session => new PlanningSessionSummary(session.Id, session.Title, session.Detail, session.Stage, session.Status, session.UpdatedAt, session.ProjectId, session.ProjectSource))
             .ToList();
 
     /// <summary>
@@ -83,7 +86,7 @@ public sealed class PlanningSessionService
     /// first proposal, leaving the session awaitingUser (PLANNING-CONTRACT.md §1).
     /// </summary>
     public async Task<Result<PlanningSession>> CreateAsync(
-        string tenantId, string title, PlanningDetailLevel detail, string? problemStatement, CancellationToken cancellationToken)
+        string tenantId, string title, PlanningDetailLevel detail, string? problemStatement, string? projectId, string? projectSource, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -91,6 +94,12 @@ public sealed class PlanningSessionService
         }
 
         var now = _clock.UtcNow;
+        var (tag, tagError) = await _projectSource.ResolveAsync(projectSource, projectId, cancellationToken).ConfigureAwait(false);
+        if (tagError is not null)
+        {
+            return Result.Failure<PlanningSession>("Validation", tagError);
+        }
+
         var session = new PlanningSession(
             Ulid.New(now).ToString(),
             tenantId,
@@ -100,11 +109,36 @@ public sealed class PlanningSessionService
             PlanningStages.First,
             PlanningStages.NameOf(PlanningStages.First),
             PlanningSessionStatus.Active,
-            [], [], [], [], [], null, now, now);
+            [], [], [], [], [], null, now, now, tag?.Id, tag?.Source);
 
         _store.EnsureSessionDirectories(session.Id);
         session = WithUserTurn(session, PlanningTurnOp.Start);
         session = await AddProposalAsync(session, cancellationToken).ConfigureAwait(false);
+        _store.Save(session);
+        return Result.Success(session);
+    }
+
+    /// <summary>
+    /// Tags (or, with a null id, untags) a session under a project so the project detail page can
+    /// surface the discovery scope feeding its goals. The registry follows the session's source:
+    /// 'awp' projects or - in crew-connected deployments - Windshift workspaces.
+    /// </summary>
+    public async Task<Result<PlanningSession>> SetProjectAsync(
+        string sessionId, string tenantId, string? projectId, string? projectSource, CancellationToken cancellationToken)
+    {
+        var session = Find(sessionId, tenantId);
+        if (session is null)
+        {
+            return Result.Failure<PlanningSession>("NotFound", $"Planning session '{sessionId}' was not found.");
+        }
+
+        var (tag, tagError) = await _projectSource.ResolveAsync(projectSource, projectId, cancellationToken).ConfigureAwait(false);
+        if (tagError is not null)
+        {
+            return Result.Failure<PlanningSession>("Validation", tagError);
+        }
+
+        session = session with { ProjectId = tag?.Id, ProjectSource = tag?.Source };
         _store.Save(session);
         return Result.Success(session);
     }

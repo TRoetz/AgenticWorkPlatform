@@ -118,13 +118,18 @@ public sealed record PlanningSession(
     IReadOnlyList<PlanningArtifact> Artifacts,
     IReadOnlyList<string>? PageLinks,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? ProjectId = null,
+    string? ProjectSource = null);
 
 /// <summary>Row projection of GET /planning/sessions (PLANNING-CONTRACT.md §2).</summary>
-public sealed record PlanningSessionSummary(string Id, string Title, PlanningDetailLevel Detail, int Stage, PlanningSessionStatus Status, DateTimeOffset UpdatedAt);
+public sealed record PlanningSessionSummary(string Id, string Title, PlanningDetailLevel Detail, int Stage, PlanningSessionStatus Status, DateTimeOffset UpdatedAt, string? ProjectId = null, string? ProjectSource = null);
 
 /// <summary>Body of POST /api/v1/planning/sessions.</summary>
-public sealed record CreatePlanningSessionRequest(string Title, PlanningDetailLevel Detail = PlanningDetailLevel.Standard, string? ProblemStatement = null);
+public sealed record CreatePlanningSessionRequest(string Title, PlanningDetailLevel Detail = PlanningDetailLevel.Standard, string? ProblemStatement = null, string? ProjectId = null, string? ProjectSource = null);
+
+/// <summary>Body of PUT /api/v1/planning/sessions/{id}/project; null or empty id clears the tag.</summary>
+public sealed record UpdatePlanningSessionProjectRequest(string? ProjectId, string? ProjectSource = null);
 
 /// <summary>Body of POST /api/v1/planning/sessions/{id}/turn; <c>op</c> is parsed leniently so a bad value is a clear 400.</summary>
 public sealed record PlanningTurnRequest(string Op, string? ItemId = null, string? Text = null, string? ProposalId = null);

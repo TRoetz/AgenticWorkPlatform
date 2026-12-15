@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgentPlatform.ControlPlane.Api.AgentCatalog;
 using AgentPlatform.ControlPlane.Api.Auth;
+using AgentPlatform.ControlPlane.Api.Admin;
 using AgentPlatform.ControlPlane.Api.Planning;
 using AgentPlatform.AgentRuntime.Maf;
 using AgentPlatform.Integrations.Mcp;
@@ -82,7 +83,7 @@ if (wantFakeRuntime)
 }
 else if (!string.IsNullOrWhiteSpace(aiEndpoint))
 {
-    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, aiEndpoint, sp.GetRequiredService<AgentCatalogStore>(), sp.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(), playbookAvailable));
+    builder.Services.AddSingleton<IPlatformAgentRuntime>(sp => CreateMafRuntime(builder.Configuration, sp.GetRequiredService<AgentCatalogStore>(), sp.GetRequiredService<AiConnectionStore>(), sp.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(), playbookAvailable));
 }
 
 var persistenceProvider = builder.Configuration["Persistence:Provider"] ?? "InMemory";
@@ -131,6 +132,30 @@ builder.Services.AddMcpServer()
     })
     .WithHttpTransport();
 
+// Platform edition (Administration page): standalone or crewConnected. A stored edition.json wins
+// over appsettings for the Windshift bridge so the portal can switch editions without a redeploy;
+// the bridge is only pre-enabled when the stored connection is complete (URL + set token variable),
+// otherwise startup keeps whatever Identity:Mode the configuration declares.
+var editionStore = new EditionStore(platformDataDir, new EditionSettings(
+    EditionSettings.StandaloneEdition,
+    new EditionWindshiftSettings(
+        EditionStore.BlankToNull(builder.Configuration["Identity:Windshift:BaseUrl"]),
+        "WINDSHIFT_SERVICE_TOKEN",
+        builder.Configuration["Identity:Windshift:TenantId"] is { Length: > 0 } editionTenant ? editionTenant : "default"),
+    new EditionCrewSettings(null, null, "CREW_API_KEY")));
+builder.Services.AddSingleton(editionStore);
+var storedEdition = editionStore.Get();
+if (storedEdition.IsCrewConnected && !string.IsNullOrWhiteSpace(storedEdition.Windshift.BaseUrl))
+{
+    var storedWindshiftToken = Environment.GetEnvironmentVariable(storedEdition.Windshift.ServiceTokenEnvironmentVariable);
+    if (!string.IsNullOrWhiteSpace(storedWindshiftToken))
+    {
+        builder.Configuration["Identity:Mode"] = "windshift";
+        builder.Configuration["Identity:Windshift:BaseUrl"] = storedEdition.Windshift.BaseUrl;
+        builder.Configuration["Identity:Windshift:ServiceToken"] = storedWindshiftToken;
+        builder.Configuration["Identity:Windshift:TenantId"] = storedEdition.Windshift.TenantId;
+    }
+}
 // Windshift identity bridge (IDENTITY-AND-AUTHORIZATION.md §3.2, ADR-0005). Standalone mode
 // leaves these registrations inert: the middleware no-ops unless Identity:Mode is 'windshift'.
 builder.Services.Configure<WindshiftOptions>(builder.Configuration.GetSection(WindshiftOptions.SectionName));
@@ -150,7 +175,14 @@ builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.DesignDo
 // directory. The facilitator runtime is the scripted one unless a live Ai:Endpoint and a real
 // (non-fake) runtime are configured — Development and tests always get deterministic proposals.
 builder.Services.AddSingleton(new PlanningSessionStore(Path.Combine(platformDataDir, "planning")));
+// Platform-wide default AI connection (Administration page); per-agent overrides live in the catalog.
+builder.Services.AddSingleton(new AiConnectionStore(platformDataDir, new AiConnectionSettings(
+    builder.Configuration["Ai:Endpoint"],
+    builder.Configuration["Ai:Model"],
+    builder.Configuration["Ai:ApiKeyEnvironmentVariable"] ?? "OPENAI_API_KEY",
+    builder.Configuration.GetValue("Ai:TimeoutSeconds", 600))));
 builder.Services.AddSingleton<IDiscoveryRuntime>(sp => CreateDiscoveryRuntime(builder.Configuration, wantFakeRuntime, aiEndpoint, sp));
+builder.Services.AddSingleton<EditionPlanningProjectSource>();
 builder.Services.AddSingleton<PlanningSessionService>();
 
 // Workload Authorization Grant (WAG-CONTRACT): with Identity:WorkloadAuthzGrant:Enabled the
@@ -323,24 +355,16 @@ api.MapPut("/agents/definitions/{key}", (string key, AgentCatalogUpsertRequest b
 api.MapDelete("/agents/definitions/{key}", (string key, HttpContext http, AgentCatalogStore store) =>
     AgentEndpoints.DeleteAsync(key, http, store));
 
-static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, string endpoint, AgentCatalogStore catalog, ToolGateway gateway, bool playbookTools)
+/// <summary>
+/// Builds the MAF runtime. The platform default connection comes from <see cref="AiConnectionStore"/>
+/// (Administration-managed, bootstrapped from appsettings); each agent may override endpoint, model
+/// and key variable through its catalog entry. The shared client is built lazily so a missing API
+/// key fails per-run with a clear error instead of at startup, and per-agent overrides get their own
+/// cached clients.
+/// </summary>
+static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, AgentCatalogStore catalog, AiConnectionStore connections, ToolGateway gateway, bool playbookTools)
 {
     var ai = configuration.GetSection("Ai");
-    var model = ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
-    var keyVariable = ai["ApiKeyEnvironmentVariable"] ?? "OPENAI_API_KEY";
-    var apiKey = Environment.GetEnvironmentVariable(keyVariable);
-    if (string.IsNullOrWhiteSpace(apiKey))
-    {
-        throw new InvalidOperationException($"Set the '{keyVariable}' environment variable to use a live AI endpoint.");
-    }
-
-    var options = new OpenAI.OpenAIClientOptions
-    {
-        Endpoint = new Uri(endpoint),
-        // Local inference servers under load can exceed the 100s client default; make the request timeout explicit.
-        NetworkTimeout = TimeSpan.FromSeconds(ai.GetValue("TimeoutSeconds", 600)),
-    };
-    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(apiKey), options).AsIChatClient();
     var instructions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     foreach (var child in ai.GetSection("AgentInstructions").GetChildren())
     {
@@ -350,8 +374,73 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, stri
     // Catalog (crew-synced / API-managed) wins over the static config value; config
     // remains the fallback for catalogs that were never seeded.
     RunToolFactory? tools = playbookTools ? session => PlaybookWiring.CreateAgentTools(gateway, session) : null;
-    return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(chat, model, definition =>
-        BuildSystemPrompt(catalog, instructions, definition.Name, playbookTools), tools);
+
+    var timeoutSeconds = connections.Get().TimeoutSeconds;
+    var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, IChatClient>();
+    IChatClient ClientFor(string endpoint, string model, string keyVariable)
+    {
+        var apiKey = Environment.GetEnvironmentVariable(keyVariable);
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            throw new InvalidOperationException($"Set the '{keyVariable}' environment variable to use the live AI endpoint.");
+        }
+
+        return clients.GetOrAdd($"{endpoint}|{model}|{keyVariable}", _ =>
+        {
+            var options = new OpenAI.OpenAIClientOptions
+            {
+                Endpoint = new Uri(endpoint),
+                // Local inference servers under load can exceed the 100s client default; make the request timeout explicit.
+                NetworkTimeout = TimeSpan.FromSeconds(timeoutSeconds),
+            };
+            return new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(apiKey), options).AsIChatClient();
+        });
+    }
+
+    // Per-agent connection resolution: catalog override fields win over the platform default.
+    IChatClient? ResolveChat(AgentDefinitionRef definition)
+    {
+        var effective = connections.ResolveFor(catalog.Get(definition.Name));
+        if (string.IsNullOrWhiteSpace(effective.Endpoint) || string.IsNullOrWhiteSpace(effective.Model))
+        {
+            return null;
+        }
+
+        return ClientFor(effective.Endpoint, effective.Model, effective.ApiKeyEnvironmentVariable);
+    }
+
+    string? ResolveModel(AgentDefinitionRef definition)
+    {
+        var effective = connections.ResolveFor(catalog.Get(definition.Name));
+        return string.IsNullOrWhiteSpace(effective.Model) ? null : effective.Model;
+    }
+
+    var fallback = connections.Get();
+    var fallbackEndpoint = fallback.Endpoint ?? configuration["Ai:Endpoint"];
+    var fallbackModel = fallback.Model ?? ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
+    IChatClient fallbackChat;
+    if (string.IsNullOrWhiteSpace(fallbackEndpoint))
+    {
+        fallbackChat = new MissingKeyChatClient(fallback.ApiKeyEnvironmentVariable);
+    }
+    else
+    {
+        try
+        {
+            fallbackChat = ClientFor(fallbackEndpoint, fallbackModel, fallback.ApiKeyEnvironmentVariable);
+        }
+        catch (InvalidOperationException)
+        {
+            // Missing key for the platform default: agents with their own complete connection still run;
+            // the rest fail per-run with the same clear error.
+            fallbackChat = new MissingKeyChatClient(fallback.ApiKeyEnvironmentVariable);
+        }
+    }
+
+    return new AgentPlatform.AgentRuntime.Maf.MafAgentRuntime(
+        fallbackChat, fallbackModel,
+        definition => BuildSystemPrompt(catalog, instructions, definition.Name, playbookTools),
+        tools, ResolveChat, ResolveModel);
 }
 
 /// <summary>Catalog/config persona prompt, plus the playbook-volume grounding directive when the persona is assigned volumes and the tools are live.</summary>
@@ -370,27 +459,29 @@ static string BuildSystemPrompt(AgentCatalogStore catalog, IReadOnlyDictionary<s
 static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bool fakeRuntime, string? aiEndpoint, IServiceProvider services)
 {
     var forced = string.Equals(configuration["Planning:Runtime"], "scripted", StringComparison.OrdinalIgnoreCase);
-    if (forced || fakeRuntime || string.IsNullOrWhiteSpace(aiEndpoint))
+    if (forced || fakeRuntime)
     {
         return new ScriptedDiscoveryRuntime();
     }
 
-    var ai = configuration.GetSection("Ai");
-    var model = ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
-    var keyVariable = ai["ApiKeyEnvironmentVariable"] ?? "OPENAI_API_KEY";
-    var apiKey = Environment.GetEnvironmentVariable(keyVariable);
-    if (string.IsNullOrWhiteSpace(apiKey))
+    // The facilitator uses the platform default connection (Administration-managed, bootstrapped
+    // from appsettings); a missing endpoint or key falls back to the scripted runtime so the
+    // portal stays usable offline instead of failing every planning request.
+    var connections = services.GetRequiredService<AiConnectionStore>();
+    var effective = connections.ResolveFor(null);
+    if (string.IsNullOrWhiteSpace(effective.Endpoint) || !effective.KeyConfigured)
     {
-        throw new InvalidOperationException($"Set the '{keyVariable}' environment variable to use a live AI endpoint.");
+        return new ScriptedDiscoveryRuntime();
     }
 
+    var model = effective.Model ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
     var options = new OpenAI.OpenAIClientOptions
     {
-        Endpoint = new Uri(aiEndpoint),
+        Endpoint = new Uri(effective.Endpoint),
         // Local inference servers under load can exceed the 100s client default; make the request timeout explicit.
-        NetworkTimeout = TimeSpan.FromSeconds(ai.GetValue("TimeoutSeconds", 600)),
+        NetworkTimeout = TimeSpan.FromSeconds(connections.Get().TimeoutSeconds),
     };
-    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(apiKey), options).AsIChatClient();
+    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(Environment.GetEnvironmentVariable(effective.ApiKeyEnvironmentVariable)!), options).AsIChatClient();
 
     // Catalog (crew-synced / API-managed) wins over the static config value; config
     // remains the fallback for catalogs that were never seeded.
@@ -402,6 +493,7 @@ static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bo
 }
 
 PlatformEndpoints.Map(api);
+AdminEndpoints.Map(api);
 PlaybookEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);
@@ -424,6 +516,25 @@ static void ConfigureOtlp(OpenTelemetry.Exporter.OtlpExporterOptions options, IC
 public partial class Program
 {
 }
+/// <summary>Placeholder client used when the platform default key is absent; surfaces the misconfiguration per run.</summary>
+sealed class MissingKeyChatClient(string keyVariable) : IChatClient
+{
+    private InvalidOperationException Misconfigured() =>
+        new($"Set the '{keyVariable}' environment variable to use the live AI endpoint.");
+
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        throw Misconfigured();
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        throw Misconfigured();
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose() { }
+}
+
 
 public sealed record CreateWorkItemRequest(
     string TenantId, string Title, string Objective, string ExpectedOutcome, IReadOnlyList<string>? AcceptanceCriteria,

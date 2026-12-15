@@ -21,7 +21,12 @@ public sealed record AgentCatalogEntry(
     decimal? MaxCost,
     DateTimeOffset UpdatedAt,
     /// <summary>Playbook volumes assigned to this persona; the runtime grounds the agent in them when playbook tools are live.</summary>
-    IReadOnlyList<string>? PlaybookVolumes = null);
+    IReadOnlyList<string>? PlaybookVolumes = null,
+    /// <summary>Optional per-agent AI connection overrides; blank fields fall back to the platform default (AiConnectionStore).</summary>
+    string? AiEndpoint = null,
+    string? AiModel = null,
+    /// <summary>Name of the environment variable holding this agent's API key; blank falls back to the platform default variable.</summary>
+    string? ApiKeyEnvironmentVariable = null);
 
 /// <summary>Body of PUT /api/v1/agents/{key}; the sync_agents MCP tool carries the same fields per agent.</summary>
 public sealed record AgentCatalogUpsertRequest(
@@ -32,7 +37,10 @@ public sealed record AgentCatalogUpsertRequest(
     long? MaxTokens = null,
     int? MaxToolCalls = null,
     decimal? MaxCost = null,
-    IReadOnlyList<string>? PlaybookVolumes = null);
+    IReadOnlyList<string>? PlaybookVolumes = null,
+    string? AiEndpoint = null,
+    string? AiModel = null,
+    string? ApiKeyEnvironmentVariable = null);
 
 /// <summary>
 /// File-backed catalog of agent roles at &lt;Platform:DataDirectory&gt;/agent-catalog.json.
@@ -117,7 +125,10 @@ public sealed class AgentCatalogStore
                 body.MaxToolCalls,
                 body.MaxCost,
                 DateTimeOffset.UtcNow,
-                body.PlaybookVolumes);
+                body.PlaybookVolumes,
+                BlankToNull(body.AiEndpoint),
+                BlankToNull(body.AiModel),
+                BlankToNull(body.ApiKeyEnvironmentVariable));
             entries[entry.Key] = entry;
             Save(entries);
             return entry;
@@ -244,6 +255,8 @@ public sealed class AgentCatalogStore
             return seeded;
         }
     }
+
+    private static string? BlankToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static bool TryNormalize(string key, out string normalized)
     {

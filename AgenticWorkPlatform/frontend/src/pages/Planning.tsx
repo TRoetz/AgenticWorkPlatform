@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createPlanningSession,
+  getPlanningProjectOptions,
   listPlanningSessions,
   uploadPlanningAttachment,
   type PlanningDetail,
@@ -21,6 +22,7 @@ export default function PlanningPage() {
   const [params, setParams] = useSearchParams();
   const showForm = params.get('new') === '1';
   const sessions = useQuery({ queryKey: ['planning-sessions'], queryFn: listPlanningSessions });
+  const options = useQuery({ queryKey: ['planning-project-options'], queryFn: getPlanningProjectOptions });
 
   return (
     <div>
@@ -39,6 +41,7 @@ export default function PlanningPage() {
           <thead>
             <tr>
               <th>Title</th>
+              <th>Project</th>
               <th>Detail</th>
               <th>Stage</th>
               <th>Status</th>
@@ -49,6 +52,7 @@ export default function PlanningPage() {
             {sessions.data.map(s => (
               <tr key={s.id}>
                 <td><Link to={`/planning/${s.id}`}>{s.title}</Link></td>
+                <td className="muted">{options.data?.items.find(o => o.id === s.projectId)?.name ?? (s.projectId ? `${s.projectSource ?? 'project'}:${s.projectId}` : '—')}</td>
                 <td>{s.detail}</td>
                 <td>{s.stage}</td>
                 <td><StatusBadge state={s.status} /></td>
@@ -69,6 +73,9 @@ function PlanningForm({ onClose }: { onClose: () => void }) {
   const [title, setTitle] = useState('');
   const [detail, setDetail] = useState<PlanningDetail>('standard');
   const [problemStatement, setProblemStatement] = useState('');
+  const [params] = useSearchParams();
+  const [projectId, setProjectId] = useState(params.get('project') ?? '');
+  const options = useQuery({ queryKey: ['planning-project-options'], queryFn: getPlanningProjectOptions });
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,7 +91,14 @@ function PlanningForm({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const session = await createPlanningSession({ title, detail, problemStatement });
+      const selected = options.data?.items.find(o => o.id === projectId);
+      const session = await createPlanningSession({
+        title,
+        detail,
+        problemStatement,
+        projectId: projectId || null,
+        projectSource: selected?.source ?? null,
+      });
       for (const a of attachments) {
         await uploadPlanningAttachment(session.id, a.file!, a.caption);
       }
@@ -111,6 +125,20 @@ function PlanningForm({ onClose }: { onClose: () => void }) {
           <select id="planning-detail" value={detail} onChange={e => setDetail(e.target.value as PlanningDetail)}>
             {DETAILS.map(d => <option key={d} value={d}>{d}</option>)}
           </select>
+        </div>
+        <div className="field">
+          <label htmlFor="planning-project">Project</label>
+          <select id="planning-project" value={projectId} onChange={e => setProjectId(e.target.value)}>
+            <option value="">No project</option>
+            {options.data?.items.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+          <p className="muted" style={{ margin: '0.3rem 0 0' }}>
+            {options.data?.activeSource === 'windshift'
+              ? 'Projects are Windshift workspaces (crew-connected edition).'
+              : options.data && options.data.edition === 'crewConnected' && !options.data.windshiftConfigured
+                ? 'Windshift is not configured yet - listing AWP projects.'
+                : 'Projects are owned by this platform (standalone edition).'}
+          </p>
         </div>
         <div className="field">
           <label htmlFor="planning-problem">Problem statement</label>

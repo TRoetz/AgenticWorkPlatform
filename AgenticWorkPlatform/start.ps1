@@ -9,6 +9,7 @@
     Optional extras:
       -Demo      also launches AgentTeamDemo (needs OPENAI_API_KEY and a reachable model endpoint)
       -Frontend  also launches the Vite dev server for UI work (proxies /api, /mcp, /stepflow to the API)
+      -WindshiftEnvFile  .env holding the Windshift service PAT (default: the sibling windshift repo's .env)
 
 .EXAMPLE
     .\start.ps1                    # build + run API/portal on http://localhost:5080
@@ -20,7 +21,8 @@ param(
     [switch]$SkipBuild,
     [switch]$Demo,
     [switch]$Frontend,
-    [string]$Url = "http://localhost:5080"
+    [string]$Url = "http://localhost:5080",
+    [string]$WindshiftEnvFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +68,37 @@ $env:Persistence__Provider = "Sqlite"
 $env:Persistence__EnsureCreated = "true"
 $dbPath = Join-Path $PSScriptRoot "src/Hosts/AgentPlatform.ControlPlane.Api/App_Data/platform/agent-platform.db"
 $env:ConnectionStrings__Platform = "Data Source=$dbPath"
+
+# Crew mode: edition.json stores only the NAME of the environment variable carrying the Windshift
+# service PAT; the secret comes from the process environment. Load it from the Windshift repo's
+# .env when the variable is not already set, so crewConnected deployments survive restarts.
+$editionFile = Join-Path $PSScriptRoot "src/Hosts/AgentPlatform.ControlPlane.Api/App_Data/platform/edition.json"
+$tokenVar = "CREW_WINDSHIFT_TOKEN"
+$editionIsCrew = $false
+if (Test-Path $editionFile) {
+    try {
+        $stored = Get-Content $editionFile -Raw | ConvertFrom-Json
+        if ($stored.edition -eq "crewConnected") { $editionIsCrew = $true }
+        if ($stored.windshift.serviceTokenEnvironmentVariable) { $tokenVar = $stored.windshift.serviceTokenEnvironmentVariable }
+    } catch { }
+}
+if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($tokenVar))) {
+    $envFiles = @($WindshiftEnvFile, (Join-Path $PSScriptRoot "..\..\windshift\core\.env")) | Where-Object { $_ }
+    foreach ($envFile in $envFiles) {
+        if (-not (Test-Path $envFile)) { continue }
+        $match = Select-String -Path $envFile -Pattern ("^\s*" + [regex]::Escape($tokenVar) + "\s*=\s*(.+?)\s*$") | Select-Object -First 1
+        if (-not $match) { continue }
+        $value = $match.Matches[0].Groups[1].Value.Trim("'", '"')
+        if ($value) {
+            Set-Item "env:$tokenVar" $value
+            Write-Host "Loaded Windshift service token ($tokenVar) from $envFile" -ForegroundColor DarkGray
+            break
+        }
+    }
+}
+if ($editionIsCrew -and [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($tokenVar))) {
+    Write-Warning "Edition is crewConnected but $tokenVar is not set; planning projects fall back to the AWP registry. Pass -WindshiftEnvFile or export the token."
+}
 
 if ($Frontend) {
     Write-Host "== Starting Vite dev server ==" -ForegroundColor Cyan

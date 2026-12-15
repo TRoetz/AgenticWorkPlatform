@@ -115,43 +115,75 @@ internal static class PlaybookEndpoints
         Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "PlaybookNotConfigured",
             detail: "No playbook package is configured; set Playbook:Root or place playbook/manifest.json above the host directory.");
 
-    /// <summary>Manifest groups with on-disk sizes; files listed in the manifest but missing on disk report zero bytes.</summary>
+    /// <summary>
+    /// Manifest groups with on-disk sizes; files listed in the manifest but missing on disk report zero bytes.
+    /// On-disk markdown not listed in the manifest is merged in (grouped by top-level directory), so files
+    /// and whole volumes created through the portal appear without editing manifest.json by hand.
+    /// </summary>
     private static List<PlaybookVolumeEntry> ReadVolumes(string root)
     {
         var volumes = new List<PlaybookVolumeEntry>();
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var manifestPath = Path.Combine(root, "manifest.json");
-        if (!File.Exists(manifestPath))
+        if (File.Exists(manifestPath))
         {
-            return volumes;
-        }
-
-        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
-        if (!manifest.RootElement.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
-        {
-            return volumes;
-        }
-
-        foreach (var group in groups.EnumerateArray())
-        {
-            var name = group.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
-            var files = new List<PlaybookFileEntry>();
-            if (group.TryGetProperty("files", out var groupFiles) && groupFiles.ValueKind == JsonValueKind.Array)
+            using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (manifest.RootElement.TryGetProperty("groups", out var groups) && groups.ValueKind == JsonValueKind.Array)
             {
-                foreach (var file in groupFiles.EnumerateArray())
+                foreach (var group in groups.EnumerateArray())
                 {
-                    var path = file.TryGetProperty("path", out var p) ? p.GetString() ?? string.Empty : string.Empty;
-                    var title = file.TryGetProperty("title", out var t) ? t.GetString() : null;
-                    var full = Path.Combine(root, path.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar));
-                    files.Add(new PlaybookFileEntry(path.Replace('\\', '/'), title ?? Path.GetFileNameWithoutExtension(path),
-                        File.Exists(full) ? new FileInfo(full).Length : 0));
+                    var name = group.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
+                    var files = new List<PlaybookFileEntry>();
+                    if (group.TryGetProperty("files", out var groupFiles) && groupFiles.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var file in groupFiles.EnumerateArray())
+                        {
+                            var path = file.TryGetProperty("path", out var p) ? p.GetString() ?? string.Empty : string.Empty;
+                            var title = file.TryGetProperty("title", out var t) ? t.GetString() : null;
+                            var relative = path.Replace('\\', '/');
+                            listed.Add(relative);
+                            var full = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+                            files.Add(new PlaybookFileEntry(relative, title ?? Path.GetFileNameWithoutExtension(path),
+                                File.Exists(full) ? new FileInfo(full).Length : 0));
+                        }
+                    }
+
+                    volumes.Add(new PlaybookVolumeEntry(name, files));
                 }
             }
+        }
 
-            volumes.Add(new PlaybookVolumeEntry(name, files));
+        // Merge unlisted on-disk markdown: new chapters land in their volume, new directories become volumes.
+        foreach (var dir in Directory.GetDirectories(root).OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase))
+        {
+            var volumeName = Path.GetFileName(dir);
+            var added = Directory.GetFiles(dir, "*.md", SearchOption.AllDirectories)
+                .Select(f => ToRelativePosix(root, f))
+                .Where(p => !listed.Contains(p))
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .Select(p => new PlaybookFileEntry(p, Path.GetFileNameWithoutExtension(p), new FileInfo(Path.Combine(root, p.Replace('/', Path.DirectorySeparatorChar))).Length))
+                .ToList();
+            if (added.Count == 0)
+            {
+                continue;
+            }
+
+            var index = volumes.FindIndex(v => string.Equals(v.Name, volumeName, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+                volumes[index] = volumes[index] with { Files = [.. volumes[index].Files, .. added] };
+            }
+            else
+            {
+                volumes.Add(new PlaybookVolumeEntry(volumeName, added));
+            }
         }
 
         return volumes;
     }
+
+    private static string ToRelativePosix(string root, string full) =>
+        Path.GetRelativePath(root, full).Replace('\\', '/');
 
     private static string? TitleFor(string root, string relative)
     {
