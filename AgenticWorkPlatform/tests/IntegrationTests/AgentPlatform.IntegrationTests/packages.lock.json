@@ -985,7 +985,6 @@
       "agentplatform.integrations.playbookmcp": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.Extensions.Hosting": "[10.0.14, )",
           "ModelContextProtocol": "[2.4.0, )"
         }
       },
