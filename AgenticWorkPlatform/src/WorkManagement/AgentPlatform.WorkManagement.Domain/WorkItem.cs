@@ -40,6 +40,9 @@ public sealed record WorkItemDraft(
 /// <summary>Authoritative unit of requested work (spec 5.2, 6).</summary>
 public sealed class WorkItem : AggregateRoot
 {
+    /// <summary>Reserved approver identity for the platform autopilot grant; gates may be resolved under it only while the grant is enabled.</summary>
+    public const string AutopilotApproverId = "autopilot";
+
     private readonly List<string> _acceptanceCriteria = [];
 
     private WorkItem()
@@ -228,6 +231,11 @@ public sealed class WorkItem : AggregateRoot
                 or WorkItemTrigger.ValidationFailedRetry or WorkItemTrigger.PlanPasses or WorkItemTrigger.AcceptIntake
                 when actor.Kind != ActorKind.System:
                 return new ErrorInfo("Forbidden", "Only deterministic platform services may perform this transition.");
+
+            // The reserved autopilot identity is a platform grant, not a human; the orchestration layer
+            // only resolves gates under it when the operator enabled the grant.
+            case WorkItemTrigger.ResolveAction when actor.Kind == ActorKind.System && actor.Id == AutopilotApproverId:
+                return null;
 
             case WorkItemTrigger.ApprovePlan or WorkItemTrigger.Accept or WorkItemTrigger.ResolveAction
                 or WorkItemTrigger.RequestPlanChanges or WorkItemTrigger.RejectPlan or WorkItemTrigger.RejectAcceptance

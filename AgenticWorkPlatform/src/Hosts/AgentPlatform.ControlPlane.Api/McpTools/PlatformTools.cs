@@ -155,13 +155,13 @@ public sealed class PlatformTools(IServiceProvider services, IHttpContextAccesso
     }
 
     [McpServerTool(Name = "set_autopilot")]
-    [Description("Turns autopilot on or off for the platform. Requires ActionApprover or PlanApprover. Returns {enabled, setBy}.")]
+    [Description("Turns autopilot on or off for the platform. Requires ActionApprover or PlanApprover. Enabling also sweeps pending agent gates under the autopilot identity. Returns {enabled, setBy, sweptGates}.")]
     public async Task<string> SetAutopilot(bool enabled)
     {
         using var scope = services.CreateScope();
         var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
-        return await McpResults.ExecuteAsync(http, PlatformEndpoints.SetAutopilot(new AutopilotToggle(enabled), http,
-            scope.ServiceProvider.GetRequiredService<AutopilotService>()));
+        return await McpResults.ExecuteAsync(http, await PlatformEndpoints.SetAutopilot(new AutopilotToggle(enabled), http,
+            scope.ServiceProvider.GetRequiredService<AutopilotService>()).ConfigureAwait(false));
     }
 
     [McpServerTool(Name = "list_project_goals")]

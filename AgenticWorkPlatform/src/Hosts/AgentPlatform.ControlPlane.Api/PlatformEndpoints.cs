@@ -551,7 +551,7 @@ public static class PlatformEndpoints
         return Results.Ok(new { enabled = autopilot.Enabled });
     }
 
-    public static IResult SetAutopilot(AutopilotToggle body, HttpContext http, AutopilotService autopilot)
+    public static async Task<IResult> SetAutopilot(AutopilotToggle body, HttpContext http, AutopilotService autopilot)
     {
         if (Auth.Resolve(http) is not { } actor)
         {
@@ -564,7 +564,11 @@ public static class PlatformEndpoints
         }
 
         autopilot.Set(body.Enabled);
-        return Results.Ok(new { enabled = autopilot.Enabled, setBy = actor.Id });
+        var swept = body.Enabled
+            ? await OrchestrationEndpoints.SweepPendingGatesAsync(
+                http.RequestServices.GetRequiredService<IServiceScopeFactory>(), http.RequestAborted).ConfigureAwait(false)
+            : 0;
+        return Results.Ok(new { enabled = autopilot.Enabled, setBy = actor.Id, sweptGates = swept });
     }
 
     private static async Task<IResult> TransitionAsync(

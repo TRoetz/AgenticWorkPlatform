@@ -35,6 +35,9 @@ public static class OrchestrationEndpoints
     private const int MaxPackages = 50;
     private const int MaxParallelism = 8;
 
+    private static readonly Action<ILogger, Ulid, Exception?> LogSweepRedriveFailed = LoggerMessage.Define<Ulid>(
+        LogLevel.Error, new EventId(9001, "AutopilotSweepRedriveFailed"), "Autopilot sweep re-drive failed for work item {ItemId}.");
+
     private static readonly JsonSerializerOptions DefinitionJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>Budget for a run or package: a null cap on any dimension means unlimited there.</summary>
@@ -205,7 +208,7 @@ public static class OrchestrationEndpoints
 
     /// <summary>Shared post-run tail used by both per-item and project orchestration: persists the run summary, applies outcome transitions and shapes the response.</summary>
     internal static async Task<IResult> FinalizeRunAsync(
-        WorkItemService service, OrchestrationRunStore runStore, Ulid itemId, RunSummary summary, HttpContext http, CancellationToken cancellationToken)
+        WorkItemService service, OrchestrationRunStore runStore, Ulid itemId, RunSummary summary, HttpContext? http, CancellationToken cancellationToken)
     {
         runStore.Save(itemId.ToString(), summary);
 
@@ -227,7 +230,10 @@ public static class OrchestrationEndpoints
                 return Problems.From(compensated.Error!);
             }
 
-            http.Response.Headers.ETag = $"\"{compensated.Value!.RowVersion}\"";
+            if (http is not null)
+            {
+                http.Response.Headers.ETag = $"\"{compensated.Value!.RowVersion}\"";
+            }
             return Results.Ok(RunResponse(compensated.Value!, summary));
         }
 
@@ -293,7 +299,10 @@ public static class OrchestrationEndpoints
             item = failed.Value!;
         }
 
-        http.Response.Headers.ETag = $"\"{item.RowVersion}\"";
+        if (http is not null)
+        {
+            http.Response.Headers.ETag = $"\"{item.RowVersion}\"";
+        }
         return summary.Outcome switch
         {
             RunOutcome.Suspended => Results.Accepted($"/api/v1/work-items/{itemId}/orchestration/approval", RunResponse(item, summary)),
@@ -530,6 +539,21 @@ public static class OrchestrationEndpoints
             return Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() });
         }
 
+        return await ReDriveRunAsync(item, services, service, coordinator, runStore, configuration, clock, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static WorkItemOrchestrator BuildOrchestrator(IServiceProvider services, IClock clock, IDurableJournal journal) =>
+        new(new GuardedAgentRuntime(services.GetRequiredService<IPlatformAgentRuntime>()),
+            services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(), services.GetRequiredService<IArtifactStore>(), clock, journal,
+            services.GetRequiredService<IApprovalStore>(), services.GetRequiredService<IAutopilotPolicy>(),
+            services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
+
+    /// <summary>Re-drives a suspended run by replaying the journaled orchestration definition; shared by the resume endpoint and the autopilot sweep.</summary>
+    private static async Task<IResult> ReDriveRunAsync(
+        WorkItem item, IServiceProvider services, WorkItemService service, OrchestrationExecutionCoordinator coordinator,
+        OrchestrationRunStore runStore, IConfiguration configuration, IClock clock, CancellationToken cancellationToken)
+    {
+        var itemId = item.Id;
         var journal = services.GetRequiredService<IDurableJournal>();
         if (!journal.TryGet(itemId.ToString(), "orchestration:definition", out var definitionJson) || string.IsNullOrWhiteSpace(definitionJson))
         {
@@ -568,11 +592,88 @@ public static class OrchestrationEndpoints
             Envelope(snapshot.Body.MaxTokens, snapshot.Body.MaxCost, snapshot.Body.MaxToolCalls),
             eligibleApprovers, requiredDeliverables!,
             PackageBudgets: PersonaBudgetMap(catalog, snapshot.Body.Packages!, snapshot.Body.MaxTokens, snapshot.Body.MaxCost, snapshot.Body.MaxToolCalls));
-        var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
-            services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>(),
-            services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
+        var orchestrator = BuildOrchestrator(services, clock, journal);
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
-        return await FinalizeRunAsync(service, runStore, itemId, summary, http, cancellationToken).ConfigureAwait(false);
+        return await FinalizeRunAsync(service, runStore, itemId, summary, null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Resolves every pending agent gate under the reserved autopilot identity, returns the items to Running and re-drives
+    /// the suspended runs in the background; returns how many gates the grant swept.
+    /// </summary>
+    internal static async Task<int> SweepPendingGatesAsync(IServiceScopeFactory scopeFactory, CancellationToken cancellationToken)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var services = scope.ServiceProvider;
+        var approvals = services.GetRequiredService<IApprovalStore>();
+        var service = services.GetRequiredService<WorkItemService>();
+        var clock = services.GetRequiredService<IClock>();
+        var journal = services.GetRequiredService<IDurableJournal>();
+        var swept = 0;
+
+        foreach (var (instanceId, approval) in approvals.All().ToArray())
+        {
+            if (!Ulid.TryParse(instanceId, out var itemId))
+            {
+                continue;
+            }
+
+            var status = approval.Status;
+            if (status == ApprovalStatus.Pending)
+            {
+                var resolved = BuildOrchestrator(services, clock, journal)
+                    .Resolve(instanceId, WorkItemOrchestrator.AutopilotApproverId, true, WorkItemOrchestrator.AutopilotAutoComment, approval.RowVersion);
+                if (!resolved.IsSuccess)
+                {
+                    continue;
+                }
+
+                status = resolved.Value;
+                swept++;
+            }
+
+            // A gate decided but whose item never left AwaitingActionApproval (failed transition, crashed re-drive)
+            // is re-driven here so the grant heals it instead of stranding the item.
+            if (status != ApprovalStatus.Approved)
+            {
+                continue;
+            }
+
+            var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+            if (item is null || item.State != WorkItemState.AwaitingActionApproval)
+            {
+                continue;
+            }
+
+            var resumed = await service.TransitionAsync(itemId, WorkItemTrigger.ResolveAction, item.RowVersion,
+                new Actor(WorkItemOrchestrator.AutopilotApproverId, ActorKind.System), WorkItemOrchestrator.AutopilotAutoComment, cancellationToken)
+                .ConfigureAwait(false);
+            if (!resumed.IsSuccess)
+            {
+                continue;
+            }
+
+            var target = resumed.Value!;
+            _ = Task.Run(async () =>
+            {
+                using var runScope = scopeFactory.CreateScope();
+                var log = runScope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Orchestration.AutopilotSweep");
+                try
+                {
+                    await ReDriveRunAsync(target, runScope.ServiceProvider, runScope.ServiceProvider.GetRequiredService<WorkItemService>(),
+                        runScope.ServiceProvider.GetRequiredService<OrchestrationExecutionCoordinator>(), runScope.ServiceProvider.GetRequiredService<OrchestrationRunStore>(),
+                        runScope.ServiceProvider.GetRequiredService<IConfiguration>(), runScope.ServiceProvider.GetRequiredService<IClock>(), CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // A failed re-drive leaves the item resumable through the resume endpoint; the toggle must not fail because of it.
+                    LogSweepRedriveFailed(log, target.Id, ex);
+                }
+            }, CancellationToken.None);
+        }
+
+        return swept;
     }
 
     private static async Task<WorkItem?> FindTenantItemAsync(

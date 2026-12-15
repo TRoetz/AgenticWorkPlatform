@@ -308,7 +308,7 @@ public sealed class WorkItemOrchestrator
     private const string ApprovalRejectedReason = "ApprovalRejected";
 
     /// <summary>Reserved approver identity used by the autopilot grant; resolve endpoints reject it from human callers.</summary>
-    public const string AutopilotApproverId = "autopilot";
+    public const string AutopilotApproverId = WorkItem.AutopilotApproverId;
 
     public const string AutopilotAutoComment = "Auto-approved by the autopilot grant.";
 
