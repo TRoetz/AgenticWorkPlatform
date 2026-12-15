@@ -28,7 +28,11 @@ internal sealed record OrchestrationDefinitionSnapshot(OrchestrationRunRequest B
 
 public sealed record OrchestrationApprovalSummary(
     string Id, string Type, string ActionType, string TargetResource, string PayloadHash, string PolicyReason, string RequesterId,
-    IReadOnlyCollection<string> EligibleApprovers, DateTimeOffset ExpiresAt, string Status, long Version);
+    IReadOnlyCollection<string> EligibleApprovers, DateTimeOffset ExpiresAt, string Status, long Version,
+    ApprovalDecisionDto? Decision = null);
+
+/// <summary>Who decided a gate and why; null while the gate is still pending.</summary>
+public sealed record ApprovalDecisionDto(string ApproverId, string Decision, string? Comment, DateTimeOffset At, string PolicyVersion);
 
 public static class OrchestrationEndpoints
 {
@@ -765,7 +769,10 @@ public static class OrchestrationEndpoints
 
     private static OrchestrationApprovalSummary ToSummary(ApprovalRequest approval) =>
         new(approval.Id.ToString(), approval.Type.ToString(), approval.ActionType, approval.TargetResource, approval.PayloadHash,
-            approval.PolicyReason, approval.RequesterId, approval.EligibleApprovers, approval.ExpiresAt, approval.Status.ToString(), approval.RowVersion);
+            approval.PolicyReason, approval.RequesterId, approval.EligibleApprovers, approval.ExpiresAt, approval.Status.ToString(), approval.RowVersion,
+            approval.Decision is { } decision
+                ? new ApprovalDecisionDto(decision.ApproverId, decision.Decision.ToString(), decision.Comment, decision.At, decision.PolicyVersion)
+                : null);
 
     private static object RunResponse(WorkItem item, RunSummary summary) => new
     {
