@@ -3,10 +3,15 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Microsoft.Extensions.Hosting ships in the ASP.NET Core shared framework; referencing it
+         puts it on the runtime resolution path so the server keeps working when its output is
+         copied into a web host's directory (which prunes framework-provided assemblies). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 
 </Project>
