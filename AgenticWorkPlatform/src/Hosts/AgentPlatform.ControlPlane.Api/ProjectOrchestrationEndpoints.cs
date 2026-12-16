@@ -178,10 +178,15 @@ public static class ProjectOrchestrationEndpoints
                 services.GetRequiredService<AgentCatalogStore>(), runRequest.Packages!,
                 project.MaxTokens, project.MaxCost, project.MaxToolCalls));
 
+        // Per-project grant: a project created with autopilot on auto-resolves gated actions in its runs even
+        // when the platform-wide grant is off; otherwise the platform grant governs.
+        var autopilotPolicy = project.Autopilot
+            ? new FixedAutopilotPolicy(true)
+            : services.GetRequiredService<IAutopilotPolicy>();
         var orchestrator = new WorkItemOrchestrator(
             new GuardedAgentRuntime(runtime), services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>(),
             services.GetRequiredService<IArtifactStore>(), clock, journal, services.GetRequiredService<IApprovalStore>(),
-            services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
+            autopilotPolicy, services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
         var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
 
         // Design documents (solution-architect, software-architect, lead-ui-designer) are

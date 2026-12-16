@@ -13,13 +13,26 @@ export class ApiError extends Error {
   }
 }
 
+export const SESSION_QUERY_KEY = ['session'] as const;
+export const LOGIN_REQUIRED_EVENT = 'awp:login-required';
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem('awp.token');
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem('awp.token', token);
+  } else {
+    localStorage.removeItem('awp.token');
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const actorId = localStorage.getItem('awp.actorId') || 'portal-user';
   const tenantId = localStorage.getItem('awp.tenantId') || 'default';
   const token = localStorage.getItem('awp.token');
 
   const headers: Record<string, string> = {
-    'X-Actor-Id': actorId,
     'X-Tenant-Id': tenantId,
     ...(init?.headers as Record<string, string>),
   };
@@ -34,6 +47,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, { ...init, headers });
 
   if (!res.ok) {
+    // Expired or rejected session: surface the login dialog instead of silent failures.
+    if (res.status === 401 && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new Event(LOGIN_REQUIRED_EVENT));
+    }
     let title = res.statusText;
     let detail: string | undefined;
     try {
@@ -80,6 +97,7 @@ export interface ProjectDto {
   maxCost: number | null;
   maxToolCalls: number | null;
   acceptanceCriteria: string[];
+  autopilot: boolean;
   createdAt: string;
   version: number;
 }
@@ -662,4 +680,96 @@ export async function listPlanningArtifacts(id: string): Promise<PlanningArtifac
 
 export function planningArtifactUrl(id: string, name: string): string {
   return `${BASE}/planning/sessions/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(name)}`;
+}
+
+/* Authentication and access management (standalone edition mirrors the Windshift user/group model;
+   crewConnected edition delegates identity to Windshift via personal access tokens) */
+export interface SessionInfo {
+  authenticated: boolean;
+  requiresLogin: boolean;
+  actor: string | null;
+  displayName: string | null;
+  roles: string[];
+  systemAdmin: boolean;
+  source: string;
+  edition: string;
+  authMode: string;
+  canManageAccess: boolean;
+}
+
+export interface LoginResult {
+  token: string;
+  actor: string;
+  displayName: string;
+  roles: string[];
+  systemAdmin: boolean;
+  source: string;
+}
+
+export interface AuthUserDto {
+  id: number;
+  username: string;
+  displayName: string;
+  enabled: boolean;
+  groups: string[];
+  createdAt: string;
+}
+
+export interface AuthGroupDto {
+  name: string;
+  roles: string[];
+}
+
+export async function getSession(): Promise<SessionInfo> {
+  return request('/auth/session');
+}
+
+export async function signIn(body: { username?: string; password?: string; token?: string }): Promise<LoginResult> {
+  const result = await request<LoginResult>('/auth/login', { method: 'POST', body: JSON.stringify(body) });
+  setStoredToken(result.token);
+  return result;
+}
+
+export async function signOut(): Promise<void> {
+  try {
+    await request('/auth/logout', { method: 'POST' });
+  } finally {
+    setStoredToken(null);
+  }
+}
+
+export async function listAuthUsers(): Promise<AuthUserDto[]> {
+  return request('/auth/users');
+}
+
+export async function createAuthUser(body: { username: string; displayName?: string; password: string; groups?: string[] }): Promise<AuthUserDto> {
+  return request('/auth/users', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function updateAuthUser(id: number, body: { displayName?: string; enabled?: boolean; groups?: string[]; password?: string }): Promise<AuthUserDto> {
+  return request(`/auth/users/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+}
+
+export async function deleteAuthUser(id: number): Promise<void> {
+  return request(`/auth/users/${id}`, { method: 'DELETE' });
+}
+
+export async function listAuthGroups(): Promise<AuthGroupDto[]> {
+  return request('/auth/groups');
+}
+
+export async function createAuthGroup(body: { name: string; roles?: string[] }): Promise<AuthGroupDto> {
+  return request('/auth/groups', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function deleteAuthGroup(name: string): Promise<void> {
+  return request(`/auth/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+export async function updateAuthGroup(name: string, roles: string[]): Promise<AuthGroupDto> {
+  return request(`/auth/groups/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ roles }) });
+}
+
+export async function changeAuthPassword(body: { currentPassword: string; newPassword: string }): Promise<void> {
+  await request('/auth/change-password', { method: 'POST', body: JSON.stringify(body) });
 }

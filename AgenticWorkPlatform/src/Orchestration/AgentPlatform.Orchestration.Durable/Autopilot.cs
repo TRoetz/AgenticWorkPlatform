@@ -8,3 +8,11 @@ public interface IAutopilotPolicy
 {
     bool Enabled { get; }
 }
+
+/// <summary>Run-scoped grant used when a setting (e.g. a project flag) overrides the platform-wide policy.</summary>
+public sealed class FixedAutopilotPolicy : IAutopilotPolicy
+{
+    public FixedAutopilotPolicy(bool enabled) => Enabled = enabled;
+
+    public bool Enabled { get; }
+}

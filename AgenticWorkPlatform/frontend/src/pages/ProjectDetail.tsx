@@ -191,6 +191,7 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
   const [maxTokens, setMaxTokens] = useState(project.maxTokens?.toString() ?? '');
   const [maxCost, setMaxCost] = useState(project.maxCost?.toString() ?? '');
   const [maxToolCalls, setMaxToolCalls] = useState(project.maxToolCalls?.toString() ?? '');
+  const [autopilot, setAutopilot] = useState(project.autopilot);
 
   const updateAgent = (i: number, patch: Partial<ProjectAgentConfig>) =>
     setAgents(agents.map((a, idx) => (idx === i ? { ...a, ...patch } : a)));
@@ -211,6 +212,7 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
           maxCost: maxCost.trim() === '' ? null : Number(maxCost),
           maxToolCalls: maxToolCalls.trim() === '' ? null : Number(maxToolCalls),
           acceptanceCriteria: project.acceptanceCriteria,
+          autopilot,
         },
         project.version
       );
@@ -230,6 +232,10 @@ function ProjectEditForm({ project, onSaved }: { project: ProjectDto; onSaved: (
         <label htmlFor="edit-desc">Description</label>
         <textarea id="edit-desc" value={description} onChange={e => setDescription(e.target.value)} />
       </div>
+      <label className="chk" title="When on, gated actions in this project's runs auto-resolve under the autopilot identity">
+        <input type="checkbox" checked={autopilot} onChange={e => setAutopilot(e.target.checked)} />
+        Autopilot
+      </label>
       <div className="section-title">Agents</div>
       {agents.map((a, i) => (
         <div className="repeat-row" key={i}>

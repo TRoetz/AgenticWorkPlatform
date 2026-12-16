@@ -30,7 +30,8 @@ public sealed class ProjectApiTests : IClassFixture<ApiFactory>
         string name = "Portal rebuild",
         object[]? agents = null,
         object? plan = null,
-        string[]? criteria = null) => new
+        string[]? criteria = null,
+        bool autopilot = false) => new
     {
         tenantId,
         name,
@@ -50,6 +51,7 @@ public sealed class ProjectApiTests : IClassFixture<ApiFactory>
             maxParallelism = 1,
         },
         acceptanceCriteria = criteria ?? ["Migration plan and code delivered."],
+        autopilot,
     };
 
     private static async Task<string> CreateProjectAsync(HttpClient client, object? body = null)
@@ -58,6 +60,28 @@ public sealed class ProjectApiTests : IClassFixture<ApiFactory>
         response.StatusCode.Should().Be(HttpStatusCode.Created);
         var dto = await response.Content.ReadFromJsonAsync<JsonElement>();
         return dto.GetProperty("id").GetString()!;
+    }
+
+    [Fact]
+    public async Task Autopilot_flag_round_trips_through_create_and_update()
+    {
+        var client = Client();
+        var created = await client.PostAsJsonAsync("/api/v1/projects", Body(autopilot: true));
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var dto = await created.Content.ReadFromJsonAsync<JsonElement>();
+        dto.GetProperty("autopilot").GetBoolean().Should().BeTrue();
+        var id = dto.GetProperty("id").GetString()!;
+        var version = dto.GetProperty("version").GetInt64();
+
+        var update = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/projects/{id}")
+        {
+            Content = JsonContent.Create(Body(autopilot: false)),
+        };
+        update.Headers.TryAddWithoutValidation("If-Match", version.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var updated = await client.SendAsync(update);
+        updated.StatusCode.Should().Be(HttpStatusCode.OK);
+        var after = await updated.Content.ReadFromJsonAsync<JsonElement>();
+        after.GetProperty("autopilot").GetBoolean().Should().BeFalse();
     }
 
     [Fact]

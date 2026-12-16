@@ -59,6 +59,11 @@ public sealed class WindshiftIdentityResolver
             ["workspace.create"] = ["WorkRequester"],
             // IDENTITY-AND-AUTHORIZATION.md §4: supervisors are the approval-gate assignee pool.
             ["support-supervisors"] = ["ActionApprover", "DeliverableAcceptor"],
+            // The Windshift default group for this platform (seeded by the Windshift migration
+            // 20261216_default_agenticworkplatform_group): membership is the baseline platform
+            // authorization; governance roles stay gated by the Windshift permissions above.
+            // Deployments with a differently named group map it through Identity:Windshift:RoleMap.
+            ["AgenticWorkPlatform"] = ["WorkRequester", "ProjectManager", "AgentOperator"],
         };
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);

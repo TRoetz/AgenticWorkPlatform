@@ -1032,3 +1032,35 @@ tbody tr:last-child td {
     grid-template-columns: 1fr;
   }
 }
+
+/* Login gate (standalone credentials or Windshift personal access token) */
+.login-overlay {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  padding: 1.5rem;
+}
+
+.login-dialog {
+  width: 100%;
+  max-width: 26rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.login-dialog h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.login-dialog .muted {
+  margin: 0;
+  font-size: 0.82rem;
+}

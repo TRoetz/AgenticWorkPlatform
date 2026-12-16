@@ -1,7 +1,7 @@
-import { useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { listProjects } from './api/client';
+import { AuthGate, IdentityChip } from './auth';
 import AgentsPage from './pages/Agents';
 import PlaybookPage from './pages/Playbook';
 import ApprovalsPage from './pages/Approvals';
@@ -75,33 +75,10 @@ function Sidebar() {
         ))}
         {!projects?.length && <div className="sidebar-empty">No projects yet.</div>}
       </div>
-      <IdentityFooter />
     </aside>
   );
 }
 
-function IdentityFooter() {
-  const [actorId, setActorId] = useState(localStorage.getItem('awp.actorId') || 'portal-user');
-  const [tenantId, setTenantId] = useState(localStorage.getItem('awp.tenantId') || 'default');
-  const save = () => {
-    localStorage.setItem('awp.actorId', actorId);
-    localStorage.setItem('awp.tenantId', tenantId);
-    window.location.reload();
-  };
-  return (
-    <div className="sidebar-footer">
-      <div className="identity-row">
-        <label htmlFor="actor-id">Actor</label>
-        <input id="actor-id" value={actorId} onChange={e => setActorId(e.target.value)} />
-      </div>
-      <div className="identity-row">
-        <label htmlFor="tenant-id">Tenant</label>
-        <input id="tenant-id" value={tenantId} onChange={e => setTenantId(e.target.value)} />
-      </div>
-      <button className="btn btn-sm" onClick={save}>Save identity</button>
-    </div>
-  );
-}
 
 const TITLES: Array<[RegExp, string]> = [
   [/^\/$/, 'Dashboard'],
@@ -121,12 +98,11 @@ const TITLES: Array<[RegExp, string]> = [
 function TopBar() {
   const { pathname } = useLocation();
   const title = TITLES.find(([re]) => re.test(pathname))?.[1] ?? 'Agent Work Platform';
-  const actor = localStorage.getItem('awp.actorId') || 'portal-user';
   return (
     <header className="topbar">
       <h1>{title}</h1>
       <div className="topbar-right">
-        <span className="chip" title="Actor identity sent with API calls">actor: {actor}</span>
+        <IdentityChip />
       </div>
     </header>
   );
@@ -163,7 +139,9 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <Shell />
+        <AuthGate>
+          <Shell />
+        </AuthGate>
       </BrowserRouter>
     </QueryClientProvider>
   );

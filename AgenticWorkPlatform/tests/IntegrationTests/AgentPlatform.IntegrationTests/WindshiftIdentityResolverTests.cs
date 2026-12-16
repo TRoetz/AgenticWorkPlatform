@@ -33,6 +33,11 @@ public sealed class WindshiftIdentityResolverTests
          "has_system_admin":false,"permissions":[],"groups":[]}}
         """;
 
+    private const string IntrospectGroupMember = """
+        {"data":{"active":true,"user_id":7,"username":"bob","is_agent":false,
+         "has_system_admin":false,"permissions":[],"groups":[{"id":2,"name":"AgenticWorkPlatform"}]}}
+        """;
+
     [Fact]
     public async Task IntrospectionAnswerYieldsPrincipalWithHumanAndMappedRoles()
     {
@@ -64,6 +69,23 @@ public sealed class WindshiftIdentityResolverTests
             r.Path == "/rest/api/v2/auth/introspect" &&
             r.Authorization == $"Bearer {ServiceToken}" &&
             r.Body.Contains(UserToken, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DefaultPlatformGroupMembershipYieldsBaselineRoles()
+    {
+        var handler = new ResolverStubHandler
+        {
+            IntrospectResponse = ResolverStubHandler.Json(HttpStatusCode.OK, IntrospectGroupMember),
+        };
+        var resolver = Resolver(handler);
+
+        var principal = await resolver.ResolveAsync(PatToken, CancellationToken.None);
+
+        principal.Should().NotBeNull();
+        // Membership in the Windshift default group is the baseline platform authorization;
+        // governance (approver) roles stay gated by Windshift permissions, not by the group.
+        principal!.Roles.Should().BeEquivalentTo(["WorkRequester", "ProjectManager", "AgentOperator"]);
     }
 
     [Fact]

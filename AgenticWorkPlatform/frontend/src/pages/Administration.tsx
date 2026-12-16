@@ -1,6 +1,21 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { getAiConnection, updateAiConnection, getEdition, updateEdition } from '../api/client';
+import {
+  getAiConnection,
+  updateAiConnection,
+  getEdition,
+  updateEdition,
+  listAuthUsers,
+  createAuthUser,
+  updateAuthUser,
+  deleteAuthUser,
+  listAuthGroups,
+  createAuthGroup,
+  deleteAuthGroup,
+  updateAuthGroup,
+  changeAuthPassword,
+} from '../api/client';
+import { useSession } from '../auth';
 import { ErrorNote, Loading, Panel } from '../ui';
 
 /**
@@ -187,6 +202,7 @@ export default function AdministrationPage() {
           </>
         )}
       </Panel>
+      <AccessPanel />
       <Panel title="Default connection">
         {settings.isLoading ? (
           <Loading />
@@ -235,5 +251,249 @@ export default function AdministrationPage() {
         )}
       </Panel>
     </>
+  );
+}
+
+/**
+ * Access management for the standalone identity store: users belong to groups, groups carry the
+ * Windshift-style scope/role keys that expand into platform roles. In crewConnected mode access
+ * lives in Windshift, so the panel only explains where to manage it.
+ */
+function AccessPanel() {
+  const session = useSession();
+  const queryClient = useQueryClient();
+  const canManage = !!session.data?.canManageAccess;
+  const users = useQuery({ queryKey: ['auth-users'], queryFn: listAuthUsers, enabled: canManage });
+  const groups = useQuery({ queryKey: ['auth-groups'], queryFn: listAuthGroups, enabled: canManage });
+
+  const [newUsername, setNewUsername] = useState('');
+  const [newDisplayName, setNewDisplayName] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newUserGroups, setNewUserGroups] = useState<string[]>([]);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupRoles, setNewGroupRoles] = useState('');
+  const [resetPasswords, setResetPasswords] = useState<Record<number, string>>({});
+  const [groupRoleDrafts, setGroupRoleDrafts] = useState<Record<string, string>>({});
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['auth-users'] });
+    queryClient.invalidateQueries({ queryKey: ['auth-groups'] });
+  };
+
+  const toggleUser = useMutation({
+    mutationFn: (v: { id: number; enabled: boolean }) => updateAuthUser(v.id, { enabled: v.enabled }),
+    onSuccess: refresh,
+  });
+  const removeUser = useMutation({ mutationFn: (id: number) => deleteAuthUser(id), onSuccess: refresh });
+  const createUser = useMutation({
+    mutationFn: () => createAuthUser({
+      username: newUsername.trim(),
+      displayName: newDisplayName.trim() || newUsername.trim(),
+      password: newPassword,
+      groups: newUserGroups,
+    }),
+    onSuccess: () => {
+      setNewUsername('');
+      setNewDisplayName('');
+      setNewPassword('');
+      setNewUserGroups([]);
+      refresh();
+    },
+  });
+  const createGroup = useMutation({
+    mutationFn: () => createAuthGroup({
+      name: newGroupName.trim(),
+      roles: newGroupRoles.split(',').map(r => r.trim()).filter(Boolean),
+    }),
+    onSuccess: () => {
+      setNewGroupName('');
+      setNewGroupRoles('');
+      refresh();
+    },
+  });
+  const removeGroup = useMutation({ mutationFn: (name: string) => deleteAuthGroup(name), onSuccess: refresh });
+  const resetPassword = useMutation({
+    mutationFn: (v: { id: number; password: string }) => updateAuthUser(v.id, { password: v.password }),
+    onSuccess: () => {
+      setResetPasswords({});
+      refresh();
+    },
+  });
+  const saveGroupRoles = useMutation({
+    mutationFn: (v: { name: string; roles: string[] }) => updateAuthGroup(v.name, v.roles),
+    onSuccess: refresh,
+  });
+
+  if (session.isLoading) {
+    return <Panel title="Access"><Loading /></Panel>;
+  }
+
+  if (!canManage) {
+    return (
+      <Panel title="Access">
+        <p className="muted">
+          {session.data?.edition === 'crewConnected'
+            ? 'Users and groups are managed in Windshift for the crewConnected edition. Sign in with your Windshift personal access token; platform roles are mapped from your Windshift permissions and groups.'
+            : 'Sign in with a system administrator account to manage platform users and groups.'}
+        </p>
+        {session.data?.edition !== 'crewConnected' && <OwnPasswordForm />}
+      </Panel>
+    );
+  }
+
+  const mutationError = users.error ?? createUser.error ?? createGroup.error ?? toggleUser.error ?? removeUser.error ?? removeGroup.error ?? resetPassword.error ?? saveGroupRoles.error;
+
+  return (
+    <Panel title="Access">
+      {mutationError && <p className="badge badge-error">{String((mutationError as Error).message)}</p>}
+      <table>
+        <thead>
+          <tr><th>Username</th><th>Display name</th><th>Groups</th><th>Enabled</th><th>Reset password</th><th /></tr>
+        </thead>
+        <tbody>
+          {users.data?.map(u => (
+            <tr key={u.id}>
+              <td>{u.username}</td>
+              <td>{u.displayName}</td>
+              <td>{u.groups.join(', ') || '—'}</td>
+              <td>
+                <label>
+                  <input type="checkbox" checked={u.enabled} disabled={toggleUser.isPending}
+                    onChange={e => toggleUser.mutate({ id: u.id, enabled: e.target.checked })} />{' '}
+                  {u.enabled ? 'enabled' : 'disabled'}
+                </label>
+              </td>
+              <td>
+                <input type="password" placeholder="new password" value={resetPasswords[u.id] ?? ''}
+                  onChange={e => setResetPasswords(prev => ({ ...prev, [u.id]: e.target.value }))} />{' '}
+                <button className="btn btn-sm" disabled={resetPassword.isPending || !resetPasswords[u.id]}
+                  onClick={() => resetPassword.mutate({ id: u.id, password: resetPasswords[u.id] })}>
+                  Reset
+                </button>
+              </td>
+              <td>
+                <button className="btn btn-sm" disabled={removeUser.isPending} onClick={() => removeUser.mutate(u.id)}>
+                  Delete
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="repeat-row" style={{ marginTop: '0.9rem' }}>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="new-username">New user</label>
+          <input id="new-username" value={newUsername} onChange={e => setNewUsername(e.target.value)} />
+        </div>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="new-display-name">Display name</label>
+          <input id="new-display-name" value={newDisplayName} onChange={e => setNewDisplayName(e.target.value)} />
+        </div>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="new-password">Password</label>
+          <input id="new-password" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+        </div>
+      </div>
+      <div className="field">
+        <span className="muted">Groups</span>
+        <div className="form-row">
+          {groups.data?.map(g => (
+            <label key={g.name}>
+              <input type="checkbox" checked={newUserGroups.includes(g.name)}
+                onChange={e => setNewUserGroups(prev => e.target.checked ? [...prev, g.name] : prev.filter(n => n !== g.name))} />{' '}
+              {g.name}
+            </label>
+          ))}
+        </div>
+      </div>
+      <div className="form-actions">
+        <button className="btn btn-primary" disabled={createUser.isPending || !newUsername.trim() || !newPassword}
+          onClick={() => createUser.mutate()}>
+          {createUser.isPending ? 'Creating…' : 'Create user'}
+        </button>
+      </div>
+      <h3>Groups</h3>
+      <table>
+        <thead>
+          <tr><th>Group</th><th>Roles / scopes</th><th /></tr>
+        </thead>
+        <tbody>
+          {groups.data?.map(g => (
+            <tr key={g.name}>
+              <td>{g.name}</td>
+              <td>
+                <input value={groupRoleDrafts[g.name] ?? g.roles.join(', ')}
+                  onChange={e => setGroupRoleDrafts(prev => ({ ...prev, [g.name]: e.target.value }))} />
+              </td>
+              <td>
+                <button className="btn btn-sm" disabled={saveGroupRoles.isPending}
+                  onClick={() => saveGroupRoles.mutate({
+                    name: g.name,
+                    roles: (groupRoleDrafts[g.name] ?? g.roles.join(', ')).split(',').map(r => r.trim()).filter(Boolean),
+                  })}>
+                  Save
+                </button>{' '}
+                <button className="btn btn-sm" disabled={removeGroup.isPending} onClick={() => removeGroup.mutate(g.name)}>
+                  Delete
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="repeat-row" style={{ marginTop: '0.9rem' }}>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="new-group">New group</label>
+          <input id="new-group" value={newGroupName} onChange={e => setNewGroupName(e.target.value)} />
+        </div>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="new-group-roles">Roles / scopes (comma separated)</label>
+          <input id="new-group-roles" value={newGroupRoles} placeholder="e.g. system.admin, support-supervisors"
+            onChange={e => setNewGroupRoles(e.target.value)} />
+        </div>
+      </div>
+      <div className="form-actions">
+        <button className="btn btn-primary" disabled={createGroup.isPending || !newGroupName.trim()}
+          onClick={() => createGroup.mutate()}>
+          {createGroup.isPending ? 'Creating…' : 'Create group'}
+        </button>
+      </div>
+      <OwnPasswordForm />
+    </Panel>
+  );
+}
+
+/** Self-service password change for the standalone store; mirrors Windshift's change-password form. */
+function OwnPasswordForm() {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const change = useMutation({
+    mutationFn: () => changeAuthPassword({ currentPassword: current, newPassword: next }),
+    onSuccess: () => {
+      setCurrent('');
+      setNext('');
+    },
+  });
+  return (
+    <div className="field" style={{ marginTop: '0.9rem' }}>
+      <span className="muted">Change my password</span>
+      <div className="repeat-row">
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="own-current-password">Current password</label>
+          <input id="own-current-password" type="password" value={current} onChange={e => setCurrent(e.target.value)} />
+        </div>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="own-new-password">New password</label>
+          <input id="own-new-password" type="password" value={next} onChange={e => setNext(e.target.value)} />
+        </div>
+        <div className="form-actions" style={{ marginBottom: 0 }}>
+          <button className="btn" disabled={change.isPending || !current || !next} onClick={() => change.mutate()}>
+            {change.isPending ? 'Saving…' : 'Change password'}
+          </button>
+        </div>
+      </div>
+      {change.error && <p className="badge badge-error">{String((change.error as Error).message)}</p>}
+      {change.isSuccess && <p className="badge badge-success">Password changed.</p>}
+    </div>
   );
 }

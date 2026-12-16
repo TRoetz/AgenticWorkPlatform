@@ -13,7 +13,8 @@ public sealed record CreateProjectRequest(
     long? MaxTokens = null,
     decimal? MaxCost = null,
     int? MaxToolCalls = null,
-    IReadOnlyList<string>? AcceptanceCriteria = null);
+    IReadOnlyList<string>? AcceptanceCriteria = null,
+    bool Autopilot = false);
 
 public sealed record ProjectDto(
     string Id,
@@ -27,11 +28,12 @@ public sealed record ProjectDto(
     int? MaxToolCalls,
     IReadOnlyList<string> AcceptanceCriteria,
     DateTimeOffset CreatedAt,
+    bool Autopilot,
     long Version)
 {
     public static ProjectDto From(Project p) => new(
         p.Id.ToString(), p.TenantId, p.Name, p.Description, [.. p.Agents], p.Plan,
-        p.MaxTokens, p.MaxCost, p.MaxToolCalls, p.AcceptanceCriteria, p.CreatedAt, p.RowVersion);
+        p.MaxTokens, p.MaxCost, p.MaxToolCalls, p.AcceptanceCriteria, p.CreatedAt, p.Autopilot, p.RowVersion);
 }
 
 public static class ProjectEndpoints
@@ -162,7 +164,7 @@ public static class ProjectEndpoints
 
     private static ProjectDraft ToDraft(CreateProjectRequest body, string tenantId) => new(
         tenantId, body.Name, body.Description ?? string.Empty, body.Agents ?? [],
-        body.Plan ?? new ProjectPlanTemplate([]), body.MaxTokens, body.MaxCost, body.MaxToolCalls, body.AcceptanceCriteria);
+        body.Plan ?? new ProjectPlanTemplate([]), body.MaxTokens, body.MaxCost, body.MaxToolCalls, body.AcceptanceCriteria, body.Autopilot);
 
     private static (long Version, IResult? Error) ReadExpectedVersion(HttpContext http)
     {

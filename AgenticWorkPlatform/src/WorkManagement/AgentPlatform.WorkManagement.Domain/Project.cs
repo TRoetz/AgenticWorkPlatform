@@ -23,7 +23,8 @@ public sealed record ProjectDraft(
     long? MaxTokens = null,
     decimal? MaxCost = null,
     int? MaxToolCalls = null,
-    IReadOnlyList<string>? AcceptanceCriteria = null);
+    IReadOnlyList<string>? AcceptanceCriteria = null,
+    bool Autopilot = false);
 
 /// <summary>First-class reusable agent orchestration configuration: plan template, budget and per-agent system prompts.</summary>
 public sealed class Project : AggregateRoot
@@ -56,6 +57,9 @@ public sealed class Project : AggregateRoot
 
     public IReadOnlyList<string> AcceptanceCriteria { get; private set; }
 
+    /// <summary>Per-project grant: when on, gated actions in this project's orchestrated runs auto-resolve under the autopilot identity.</summary>
+    public bool Autopilot { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
 
     /// <summary>Config-shape validation (package ids, budgets, deliverables) is enforced by the host layer before this factory runs.</summary>
@@ -82,6 +86,7 @@ public sealed class Project : AggregateRoot
             MaxCost = draft.MaxCost,
             MaxToolCalls = draft.MaxToolCalls,
             AcceptanceCriteria = draft.AcceptanceCriteria ?? [],
+            Autopilot = draft.Autopilot,
             CreatedAt = now,
         };
         return Result.Success(project);
@@ -103,6 +108,7 @@ public sealed class Project : AggregateRoot
             MaxCost = draft.MaxCost,
             MaxToolCalls = draft.MaxToolCalls,
             AcceptanceCriteria = draft.AcceptanceCriteria ?? [],
+            Autopilot = draft.Autopilot,
             CreatedAt = createdAt,
         };
         project.RowVersion = rowVersion;
@@ -121,11 +127,12 @@ public sealed class Project : AggregateRoot
         MaxCost = updated.MaxCost;
         MaxToolCalls = updated.MaxToolCalls;
         AcceptanceCriteria = updated.AcceptanceCriteria ?? [];
+        Autopilot = updated.Autopilot;
         RowVersion++;
         return Result.Success(true);
     }
 
     /// <summary>Rebuilds the draft form of this project (used by persistence round-trips).</summary>
     public ProjectDraft ToDraft() => new(
-        TenantId, Name, Description, Agents, Plan, MaxTokens, MaxCost, MaxToolCalls, AcceptanceCriteria);
+        TenantId, Name, Description, Agents, Plan, MaxTokens, MaxCost, MaxToolCalls, AcceptanceCriteria, Autopilot);
 }

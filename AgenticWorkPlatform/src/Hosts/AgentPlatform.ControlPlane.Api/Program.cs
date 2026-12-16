@@ -144,6 +144,11 @@ var editionStore = new EditionStore(platformDataDir, new EditionSettings(
         builder.Configuration["Identity:Windshift:TenantId"] is { Length: > 0 } editionTenant ? editionTenant : "default"),
     new EditionCrewSettings(null, null, "CREW_API_KEY")));
 builder.Services.AddSingleton(editionStore);
+// Standalone identity store and session signing key (both inert in crewConnected mode, where
+// Windshift owns users, groups, and credentials).
+var identityStore = new LocalIdentityStore(platformDataDir);
+builder.Services.AddSingleton(identityStore);
+builder.Services.AddSingleton(new SessionTokens(platformDataDir));
 var storedEdition = editionStore.Get();
 if (storedEdition.IsCrewConnected && !string.IsNullOrWhiteSpace(storedEdition.Windshift.BaseUrl))
 {
@@ -266,6 +271,11 @@ openTelemetry.WithLogging(logging =>
 
 var app = builder.Build();
 
+if (identityStore.SeedAdminPassword is { } seedAdminPassword)
+{
+    StartupLog.LogSeededAdminPassword(app.Logger, seedAdminPassword);
+}
+
 // Generate (or load) the WiP signing key at startup regardless of the WAG flag so provisioning
 // can register this platform against its public JWK set (contract §2).
 app.Services.GetRequiredService<WorkloadIdentityProvider>();
@@ -273,6 +283,8 @@ app.UseExceptionHandler(new ExceptionHandlerOptions
 {
     StatusCodeSelector = exception => exception is BadHttpRequestException ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError,
 });
+// Standalone session bearer tokens become the request principal before the Windshift bridge runs.
+app.UseSessionAuthentication();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseWindshiftAuthentication();
@@ -494,6 +506,7 @@ static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bo
 
 PlatformEndpoints.Map(api);
 AdminEndpoints.Map(api);
+AuthEndpoints.Map(api);
 PlaybookEndpoints.Map(api);
 OrchestrationEndpoints.Map(api);
 ProjectOrchestrationEndpoints.Map(api);

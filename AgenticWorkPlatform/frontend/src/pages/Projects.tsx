@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { createProject, listProjects, type ProjectAgentConfig, type ProjectPackage } from '../api/client';
+import { createProject, listAgents, listProjects, type ProjectAgentConfig, type ProjectPackage } from '../api/client';
 import { Empty, ErrorNote, Loading } from '../ui';
+import { useSession } from '../auth';
 
 export default function ProjectsPage() {
   const [params, setParams] = useSearchParams();
@@ -45,13 +46,25 @@ function ProjectForm({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [agents, setAgents] = useState<ProjectAgentConfig[]>([{ profileName: 'planner', version: '1.0', systemPrompt: '' }]);
-  const [packages, setPackages] = useState<ProjectPackage[]>([{ id: 'pkg1', objective: '', agentProfile: 'planner' }]);
+  const [autopilot, setAutopilot] = useState(false);
+  const [agents, setAgents] = useState<ProjectAgentConfig[]>([]);
+  const [packages, setPackages] = useState<ProjectPackage[]>([]);
+  const { data: session } = useSession();
+  const { data: catalog } = useQuery({ queryKey: ['agents'], queryFn: listAgents });
+
+  // Standalone picks from the platform catalog; crewConnected picks from the crew-synced subset.
+  const crew = session?.edition === 'crewConnected';
+  const catalogAgents = (catalog ?? []).filter(a => (crew ? a.source === 'crew' : true));
 
   const updateAgent = (i: number, patch: Partial<ProjectAgentConfig>) =>
     setAgents(agents.map((a, idx) => (idx === i ? { ...a, ...patch } : a)));
   const updatePackage = (i: number, patch: Partial<ProjectPackage>) =>
     setPackages(packages.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
+
+  const selectAgent = (i: number, key: string) => {
+    const entry = catalogAgents.find(c => c.key === key);
+    updateAgent(i, { profileName: key, systemPrompt: entry?.systemPrompt ?? '' });
+  };
 
   const submit = async () => {
     try {
@@ -65,6 +78,7 @@ function ProjectForm({ onClose }: { onClose: () => void }) {
         maxCost: 2,
         maxToolCalls: 0,
         acceptanceCriteria: ['All deliverables produced'],
+        autopilot,
       });
       onClose();
       navigate(`/projects/${project.id}`);
@@ -85,14 +99,30 @@ function ProjectForm({ onClose }: { onClose: () => void }) {
           <label htmlFor="project-desc">Description</label>
           <textarea id="project-desc" value={description} onChange={e => setDescription(e.target.value)} />
         </div>
+        <label className="chk" title="When on, gated actions in this project's runs auto-resolve under the autopilot identity">
+          <input type="checkbox" checked={autopilot} onChange={e => setAutopilot(e.target.checked)} />
+          Autopilot
+        </label>
         <div className="section-title">Agents</div>
         {agents.map((a, i) => (
           <div className="repeat-row" key={i}>
-            <input placeholder="Profile" value={a.profileName} onChange={e => updateAgent(i, { profileName: e.target.value })} />
+            <select value={a.profileName} onChange={e => selectAgent(i, e.target.value)}>
+              <option value="">Select agent…</option>
+              {catalogAgents.map(c => (
+                <option key={c.key} value={c.key}>{c.name}</option>
+              ))}
+            </select>
             <input placeholder="Version" value={a.version} onChange={e => updateAgent(i, { version: e.target.value })} />
             <textarea className="full" placeholder="System prompt" value={a.systemPrompt ?? ''} onChange={e => updateAgent(i, { systemPrompt: e.target.value })} />
           </div>
         ))}
+        {catalogAgents.length === 0 && (
+          <p className="muted" style={{ margin: '4px 0' }}>
+            {crew
+              ? 'No crew agents synced yet — the crew sync populates this catalog.'
+              : 'No agents in the catalog yet — add them on the Agents page.'}
+          </p>
+        )}
         <button className="btn btn-sm" onClick={() => setAgents([...agents, { profileName: '', version: '1.0', systemPrompt: '' }])}>
           + Add agent
         </button>
