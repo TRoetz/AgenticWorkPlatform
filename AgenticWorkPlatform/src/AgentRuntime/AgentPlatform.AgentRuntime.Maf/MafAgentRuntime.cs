@@ -49,7 +49,7 @@ public sealed class MafAgentRuntime : IPlatformAgentRuntime
     public async Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var session = new RunToolSession(request.CapabilityGrant, request.Agent.Name);
+        var session = new RunToolSession(request.CapabilityGrant, request.Agent.Name, request.Budget.MaxToolCalls);
         var tools = _toolFactory?.Invoke(session);
         IList<AITool>? agentTools = tools is { Count: > 0 } ? [.. tools] : null;
         var chat = _chatResolver?.Invoke(request.Agent) ?? _chat;

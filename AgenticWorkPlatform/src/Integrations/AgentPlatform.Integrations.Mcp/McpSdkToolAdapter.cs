@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgentPlatform.ToolGateway;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace AgentPlatform.Integrations.Mcp;
 
@@ -44,7 +45,10 @@ public sealed class McpSdkToolAdapter : IToolAdapter, IAsyncDisposable
         var result = await _client.CallToolAsync(toolName, arguments, cancellationToken: cancellationToken).ConfigureAwait(false);
         if (result.IsError == true)
         {
-            throw new InvalidOperationException("MCP server reported that the tool call failed.");
+            var detail = result.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text;
+            throw new ToolCallFailedException(string.IsNullOrWhiteSpace(detail)
+                ? $"MCP tool '{toolName}' failed."
+                : $"MCP tool '{toolName}' failed: {detail}");
         }
 
         return JsonSerializer.Serialize(result);

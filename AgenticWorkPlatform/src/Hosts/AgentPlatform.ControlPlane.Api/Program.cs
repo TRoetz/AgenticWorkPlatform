@@ -63,7 +63,8 @@ if (playbookAvailable)
 builder.Services.AddSingleton(toolRegistry);
 builder.Services.AddSingleton(new PlaybookPackage(playbookRoot));
 builder.Services.AddSingleton<IPolicyDecisionPoint, DefaultPolicyDecisionPoint>();
-builder.Services.AddSingleton<SideEffectLedger>();
+builder.Services.AddSingleton<AgentPlatform.ToolGateway.ISideEffectLedger>(
+    new AgentPlatform.ToolGateway.FileSideEffectLedger(Path.Combine(platformDataDir, "side-effects")));
 builder.Services.AddSingleton<IToolAdapter>(sp => playbookAvailable
     ? new LazyMcpToolAdapter("playbook", "dotnet", [playbookServerDll, "--root", playbookRoot!], sp.GetRequiredService<ILoggerFactory>().CreateLogger<LazyMcpToolAdapter>())
     : new UnconfiguredToolAdapter());
@@ -782,6 +783,11 @@ public sealed class PlaybookToolInvoker(ToolGateway gateway, RunToolSession sess
 
     private async Task<string> InvokeAsync(string toolName, string arguments, CancellationToken cancellationToken)
     {
+        if (!session.CanMakeCall)
+        {
+            return "Tool call budget exhausted for this run; stop calling tools and finish with a summary.";
+        }
+
         var result = await gateway.InvokeAsync(
             new ToolCall(toolName, PlaybookWiring.ResourcePrefix, Classification.Internal, arguments, session.AgentId, session.Grant, null, null),
             cancellationToken).ConfigureAwait(false);

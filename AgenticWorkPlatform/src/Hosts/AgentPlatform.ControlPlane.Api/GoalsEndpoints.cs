@@ -1,9 +1,12 @@
+using AgentPlatform.SharedKernel;
+using AgentPlatform.WorkManagement.Application;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
 /// Project goals: what a project is trying to accomplish. The autopilot goal driver turns open goals into
-/// governed work; these endpoints are how humans set and inspect them.
+/// governed work; these endpoints are how humans set and inspect them. Tenant access is derived from the
+/// goal's project: the caller must match the project's tenant.
 /// </summary>
 public static class GoalsEndpoints
 {
@@ -16,16 +19,29 @@ public static class GoalsEndpoints
         api.MapPost("/projects/{projectId}/goals/{goalId}/run", RunAsync);
     }
 
-    internal static IResult ListAsync(string projectId, HttpContext http, GoalStore goals)
+    internal static async Task<IResult> ListAsync(string projectId, HttpContext http, GoalStore goals, ProjectService projects)
     {
         if (Auth.Resolve(http) is null)
         {
             return Results.Unauthorized();
         }
+        if (!Ulid.TryParse(projectId, out var projectUid))
+        {
+            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "ValidationError", detail: "projectId must be a ULID.");
+        }
+        var project = await projects.GetAsync(projectUid, http.RequestAborted).ConfigureAwait(false);
+        if (project is null)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "NotFound", detail: "Project not found.");
+        }
+        if (!Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
         return Results.Ok(goals.All().Where(g => g.ProjectId == projectId));
     }
 
-    internal static IResult CreateAsync(string projectId, HttpContext http, GoalStore goals, CreateGoalRequest body)
+    internal static async Task<IResult> CreateAsync(string projectId, HttpContext http, GoalStore goals, ProjectService projects, CreateGoalRequest body)
     {
         if (Auth.Resolve(http) is null)
         {
@@ -39,16 +55,47 @@ public static class GoalsEndpoints
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["title"] = ["A goal title is required."] });
         }
+        if (!Ulid.TryParse(projectId, out var projectUid))
+        {
+            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "ValidationError", detail: "projectId must be a ULID.");
+        }
+        var project = await projects.GetAsync(projectUid, http.RequestAborted).ConfigureAwait(false);
+        if (project is null)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "NotFound", detail: "Project not found.");
+        }
+        if (!Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
         return Results.Ok(goals.Add(projectId, body.Title, body.Description, body.SuccessCriteria));
     }
 
-    internal static IResult UpdateAsync(string goalId, HttpContext http, GoalStore goals, UpdateGoalRequest body)
+    internal static async Task<IResult> UpdateAsync(string goalId, HttpContext http, GoalStore goals, ProjectService projects, UpdateGoalRequest body)
     {
         if (Auth.Resolve(http) is null)
         {
             return Results.Unauthorized();
         }
         if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+        var goal = goals.Get(goalId);
+        if (goal is null)
+        {
+            return Results.NotFound();
+        }
+        if (!Ulid.TryParse(goal.ProjectId, out var projectUid))
+        {
+            return Results.NotFound();
+        }
+        var project = await projects.GetAsync(projectUid, http.RequestAborted).ConfigureAwait(false);
+        if (project is null)
+        {
+            return Results.NotFound();
+        }
+        if (!Auth.TryGetTenant(http, project.TenantId, out _))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -64,7 +111,7 @@ public static class GoalsEndpoints
         return updated is null ? Results.NotFound() : Results.Ok(updated);
     }
 
-    internal static IResult DeleteAsync(string goalId, HttpContext http, GoalStore goals)
+    internal static async Task<IResult> DeleteAsync(string goalId, HttpContext http, GoalStore goals, ProjectService projects)
     {
         if (Auth.Resolve(http) is null)
         {
@@ -74,17 +121,53 @@ public static class GoalsEndpoints
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
+        var goal = goals.Get(goalId);
+        if (goal is null)
+        {
+            return Results.NotFound();
+        }
+        if (!Ulid.TryParse(goal.ProjectId, out var projectUid))
+        {
+            return Results.NotFound();
+        }
+        var project = await projects.GetAsync(projectUid, http.RequestAborted).ConfigureAwait(false);
+        if (project is null)
+        {
+            return Results.NotFound();
+        }
+        if (!Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
         return goals.Remove(goalId) ? Results.NoContent() : Results.NotFound();
     }
 
     /// <summary>Runs one goal now instead of waiting for the driver tick; useful right after saving criteria.</summary>
-    internal static async Task<IResult> RunAsync(string goalId, HttpContext http, CancellationToken cancellationToken)
+    internal static async Task<IResult> RunAsync(string goalId, HttpContext http, GoalStore goals, ProjectService projects, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is null)
         {
             return Results.Unauthorized();
         }
         if (!Auth.HasRole(http, "PlanApprover"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+        var goal = goals.Get(goalId);
+        if (goal is null)
+        {
+            return Results.NotFound();
+        }
+        if (!Ulid.TryParse(goal.ProjectId, out var projectUid))
+        {
+            return Results.NotFound();
+        }
+        var project = await projects.GetAsync(projectUid, cancellationToken).ConfigureAwait(false);
+        if (project is null)
+        {
+            return Results.NotFound();
+        }
+        if (!Auth.TryGetTenant(http, project.TenantId, out _))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }

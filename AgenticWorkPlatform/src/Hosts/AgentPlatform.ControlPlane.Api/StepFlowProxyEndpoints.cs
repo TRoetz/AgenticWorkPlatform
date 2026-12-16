@@ -11,10 +11,33 @@ public static class StepFlowProxyEndpoints
     {
         var baseUrl = (app.Configuration["StepFlow:BaseUrl"] ?? "http://localhost:5001").TrimEnd('/');
         app.MapMethods("/stepflow/{**path}", ["GET", "POST", "PUT", "PATCH", "DELETE"],
-            async (string path, HttpContext http, IHttpClientFactory factories, CancellationToken ct) =>
+            async (HttpContext http, IHttpClientFactory factories, CancellationToken ct) =>
             {
+                if (Auth.Resolve(http) is null)
+                {
+                    http.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    await http.Response.WriteAsJsonAsync(new { error = "Authentication required." }, ct);
+                    return;
+                }
+
+                // Mutations get the same role gate as an orchestration run; reads stay auth-only.
+                if (HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method) ||
+                    HttpMethods.IsPatch(http.Request.Method) || HttpMethods.IsDelete(http.Request.Method))
+                {
+                    if (!Auth.HasRole(http, "PlanApprover"))
+                    {
+                        http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        await http.Response.WriteAsJsonAsync(new { error = "Forbidden: PlanApprover role required." }, ct);
+                        return;
+                    }
+                }
+
                 var client = factories.CreateClient("stepflow");
-                var target = $"{baseUrl}/{path}{http.Request.QueryString}";
+                // Forward the raw path: the decoded route value would turn an encoded ? or # inside a
+                // segment into a real delimiter in the upstream URL.
+                var rawPath = http.Request.Path.Value ?? string.Empty;
+                var suffix = rawPath.StartsWith("/stepflow", StringComparison.Ordinal) ? rawPath["/stepflow".Length..] : rawPath;
+                var target = $"{baseUrl}{suffix}{http.Request.QueryString.Value}";
                 using var request = new HttpRequestMessage(new HttpMethod(http.Request.Method), target);
                 if (HasBody(http.Request))
                 {
@@ -40,12 +63,20 @@ public static class StepFlowProxyEndpoints
                     {
                         http.Response.ContentType = response.Content.Headers.ContentType.ToString();
                     }
+                    foreach (var header in response.Content.Headers)
+                    {
+                        // Kestrel computes Content-Length and Transfer-Encoding; Content-Type is set above.
+                        if (header.Key is not ("Content-Length" or "Transfer-Encoding" or "Content-Type"))
+                        {
+                            http.Response.Headers[header.Key] = header.Value.ToArray();
+                        }
+                    }
                     await response.Content.CopyToAsync(http.Response.Body, ct);
                 }
                 catch (HttpRequestException)
                 {
                     http.Response.StatusCode = StatusCodes.Status502BadGateway;
-                    await http.Response.WriteAsJsonAsync(new { error = $"StepFlow engine unreachable at {baseUrl}" }, ct);
+                    await http.Response.WriteAsJsonAsync(new { error = "StepFlow engine unavailable." }, ct);
                 }
             });
     }

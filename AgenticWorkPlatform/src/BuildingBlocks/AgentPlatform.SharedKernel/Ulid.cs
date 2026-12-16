@@ -4,7 +4,7 @@ namespace AgentPlatform.SharedKernel;
 
 /// <summary>Lexicographically sortable 128-bit identifier (48-bit timestamp + 80-bit randomness), Crockford base32.</summary>
 [System.Text.Json.Serialization.JsonConverter(typeof(UlidJsonConverter))]
-public readonly record struct Ulid : IComparable<Ulid>
+public readonly record struct Ulid : IComparable<Ulid>, IEquatable<Ulid>
 {
     private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private readonly string? _value;
@@ -73,4 +73,9 @@ public readonly record struct Ulid : IComparable<Ulid>
     public static bool operator >=(Ulid left, Ulid right) => left.CompareTo(right) >= 0;
 
     public override string ToString() => _value ?? Empty._value!;
+
+    /// <summary>Default(Ulid) and <see cref="Empty"/> are the same identifier; compare normalized values, not backing strings.</summary>
+    public bool Equals(Ulid other) => string.Equals(_value ?? Empty._value, other._value ?? Empty._value, StringComparison.Ordinal);
+
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode((_value ?? Empty._value)!);
 }

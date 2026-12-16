@@ -504,11 +504,22 @@ export interface StepFlowExecution {
 const SF_BASE = '/stepflow';
 
 async function sfRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const request: RequestInit | undefined = init?.body
-    ? { ...init, headers: { 'Content-Type': 'application/json', ...(init.headers as Record<string, string> | undefined) } }
-    : init;
-  const res = await fetch(`${SF_BASE}${path}`, request);
+  const token = localStorage.getItem('awp.token');
+  const headers: Record<string, string> = {
+    'X-Tenant-Id': localStorage.getItem('awp.tenantId') || 'default',
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (!(init?.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  const res = await fetch(`${SF_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
+    if (res.status === 401) {
+      window.dispatchEvent(new Event(LOGIN_REQUIRED_EVENT));
+    }
     let detail = res.statusText;
     try {
       const body = await res.json();

@@ -67,10 +67,9 @@ public sealed class WindshiftPagesClient
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{target.BaseUrl}/rest/api/v1/workspaces/{target.WorkspaceId}/pages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            return null;
-        }
+        // A failed list must not masquerade as an empty one: returning null would make UpsertPageAsync
+        // fall through to POST and duplicate the page. Transport failures propagate on their own.
+        response.EnsureSuccessStatusCode();
 
         var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         using var parsed = JsonDocument.Parse(json);

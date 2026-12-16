@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { acceptWorkItem, deliverableUrl, getApproval, getRunStatus, getTimeline, getWorkItem, resolveApproval } from '../api/client';
 import { Empty, ErrorNote, Loading, Panel, StatusBadge, badgeClass, timeAgo } from '../ui';
 
 export default function WorkItemPage() {
   const { id } = useParams<{ id: string }>();
+  const queryClient = useQueryClient();
   const item = useQuery({ queryKey: ['workitem', id], queryFn: () => getWorkItem(id!), enabled: !!id });
   const timeline = useQuery({ queryKey: ['timeline', id], queryFn: () => getTimeline(id!), enabled: !!id });
   const runStatus = useQuery({ queryKey: ['runstatus', id], queryFn: () => getRunStatus(id!), enabled: !!id });
@@ -30,7 +31,12 @@ export default function WorkItemPage() {
     try {
       await resolveApproval(id!, decision, approval.data.version, undefined, `"${work.version}"`);
       alert(`Approval ${decision.toLowerCase()}`);
-      window.location.reload();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workitem', id] }),
+        queryClient.invalidateQueries({ queryKey: ['timeline', id] }),
+        queryClient.invalidateQueries({ queryKey: ['runstatus', id] }),
+        queryClient.invalidateQueries({ queryKey: ['approval', id] }),
+      ]);
     } catch (e) {
       alert((e as Error).message);
     }
@@ -40,7 +46,12 @@ export default function WorkItemPage() {
     setAccepting(true);
     try {
       await acceptWorkItem(id!, work.version);
-      window.location.reload();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workitem', id] }),
+        queryClient.invalidateQueries({ queryKey: ['timeline', id] }),
+        queryClient.invalidateQueries({ queryKey: ['runstatus', id] }),
+        queryClient.invalidateQueries({ queryKey: ['approval', id] }),
+      ]);
     } catch (e) {
       alert((e as Error).message);
       setAccepting(false);

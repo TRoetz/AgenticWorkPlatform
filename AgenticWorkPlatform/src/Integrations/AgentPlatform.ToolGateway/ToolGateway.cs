@@ -33,14 +33,34 @@ public enum EffectStatus { Started, Succeeded, FailedRetryable, UncertainOutcome
 
 public sealed record SideEffectEntry(string IdempotencyKey, string Tool, string PayloadHash, EffectStatus Status, string? Result);
 
+/// <summary>Idempotency journal contract; durable implementations survive process restarts so a crash mid-write reconciles instead of replaying.</summary>
+public interface ISideEffectLedger
+{
+    IReadOnlyCollection<SideEffectEntry> Entries { get; }
+
+    SideEffectEntry? Find(string key);
+
+    bool TryBegin(string key, string tool, string payloadHash);
+
+    void Complete(string key, string result);
+
+    void MarkUncertain(string key);
+
+    void MarkRetryableFailure(string key);
+
+    bool TryRetry(string key);
+
+    IReadOnlyList<SideEffectEntry> NeedingReconciliation();
+}
+
 /// <summary>Records every external write so retries are safe and uncertain outcomes force reconciliation (spec 9.3).</summary>
-public sealed class SideEffectLedger
+public sealed class SideEffectLedger : ISideEffectLedger
 {
     private readonly ConcurrentDictionary<string, SideEffectEntry> _entries = new(StringComparer.Ordinal);
 
     public IReadOnlyCollection<SideEffectEntry> Entries => _entries.Values.ToList();
 
-    public SideEffectEntry? Get(string key) => _entries.GetValueOrDefault(key);
+    public SideEffectEntry? Find(string key) => _entries.GetValueOrDefault(key);
 
     public bool TryBegin(string key, string tool, string payloadHash) =>
         _entries.TryAdd(key, new SideEffectEntry(key, tool, payloadHash, EffectStatus.Started, null));
@@ -80,6 +100,9 @@ public enum ToolOutcome { Completed, Denied, ApprovalRequired, Failed, NeedsReco
 
 public sealed record ToolCallResult(ToolOutcome Outcome, string Reason, string? Output, EvidenceRecord? Receipt);
 
+/// <summary>Thrown by adapters when the remote system reports a definite failure; the gateway maps it to a retryable failed outcome.</summary>
+public sealed class ToolCallFailedException(string message) : Exception(message);
+
 public sealed record ToolCall(
     string ToolName, string Resource, Classification DataClassification, string NormalizedArguments, string AgentId,
     CapabilityGrant? Grant, ApprovalRequest? Approval, string? ApprovalToken);
@@ -90,10 +113,10 @@ public sealed class ToolGateway
     private readonly ToolRegistry _registry;
     private readonly IPolicyDecisionPoint _policy;
     private readonly IToolAdapter _adapter;
-    private readonly SideEffectLedger _ledger;
+    private readonly ISideEffectLedger _ledger;
     private readonly IClock _clock;
 
-    public ToolGateway(ToolRegistry registry, IPolicyDecisionPoint policy, IToolAdapter adapter, SideEffectLedger ledger, IClock clock)
+    public ToolGateway(ToolRegistry registry, IPolicyDecisionPoint policy, IToolAdapter adapter, ISideEffectLedger ledger, IClock clock)
     {
         _registry = registry;
         _policy = policy;
@@ -121,7 +144,7 @@ public sealed class ToolGateway
 
         var payloadHash = ApprovalRequest.HashPayload(tool.Name, call.Resource, call.NormalizedArguments);
         var key = $"{call.Grant!.ExecutionId}:{payloadHash}";
-        var existing = _ledger.Get(key);
+        var existing = _ledger.Find(key);
         if (existing?.Status == EffectStatus.Succeeded)
         {
             return Receipt(tool, existing.Result!, "Replayed from ledger.", payloadHash);
@@ -153,7 +176,7 @@ public sealed class ToolGateway
                 : _ledger.TryBegin(key, tool.Name, payloadHash);
             if (!began)
             {
-                var concurrent = _ledger.Get(key);
+                var concurrent = _ledger.Find(key);
                 return concurrent?.Status == EffectStatus.Succeeded
                     ? Receipt(tool, concurrent.Result!, "Replayed from ledger.", payloadHash)
                     : new ToolCallResult(ToolOutcome.NeedsReconciliation, "A concurrent write with this idempotency key is in progress.", null, null);
@@ -169,6 +192,50 @@ public sealed class ToolGateway
             }
 
             return Receipt(tool, output, "ok", payloadHash);
+        }
+        catch (ToolCallFailedException ex)
+        {
+            // The adapter reported a definite remote failure: nothing landed, so keep the entry retryable.
+            if (tool.Class >= ToolClass.CreateReversible)
+            {
+                _ledger.MarkRetryableFailure(key);
+            }
+
+            return new ToolCallResult(ToolOutcome.Failed, ex.Message, null, null);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Adapter-side timeout: whether the write landed is unknown; record it instead of leaving the entry stuck at Started.
+            if (tool.Class >= ToolClass.CreateReversible)
+            {
+                if (tool.Idempotent)
+                {
+                    _ledger.MarkRetryableFailure(key);
+                }
+                else
+                {
+                    _ledger.MarkUncertain(key);
+                }
+            }
+
+            return new ToolCallResult(ToolOutcome.Failed, "Tool call timed out.", null, null);
+        }
+        catch (OperationCanceledException)
+        {
+            // Caller cancelled: the write may or may not have landed; mark it, then let cancellation propagate.
+            if (tool.Class >= ToolClass.CreateReversible)
+            {
+                if (tool.Idempotent)
+                {
+                    _ledger.MarkRetryableFailure(key);
+                }
+                else
+                {
+                    _ledger.MarkUncertain(key);
+                }
+            }
+
+            throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -18,6 +18,11 @@ Deploy `infra/main.bicep` with secure parameters for the SQL connection and coll
 4. Confirm traces, metrics, and logs arrive at the configured OTLP collector.
 5. Confirm the application uses `Auth:DevHeaders=false` and Entra validation has the expected authority/audience.
 
+## Seeded admin credential
+
+- On first start with no identity store (`identity.json`) and no `AWP_ADMIN_PASSWORD` environment variable, the platform seeds an `admin` account with a generated password and logs it once at startup.
+- Rotate the seeded admin password immediately after first login, or set `AWP_ADMIN_PASSWORD` before first start so the seeded credential is operator-chosen and never logged.
+
 ## Incident response
 
 ### Work-item transition conflict

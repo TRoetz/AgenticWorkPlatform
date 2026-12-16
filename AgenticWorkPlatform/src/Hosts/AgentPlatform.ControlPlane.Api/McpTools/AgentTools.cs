@@ -15,12 +15,16 @@ public sealed class AgentTools(IServiceProvider services, IHttpContextAccessor h
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [McpServerTool(Name = "list_agent_definitions")]
-    [Description("Lists the configured agent roles (key, name, description, source, per-persona budget caps, updatedAt); system prompts are not included. Requires an authenticated caller.")]
+    [Description("Lists the configured agent roles (key, name, description, source, per-persona budget caps, updatedAt); system prompts are not included. Requires the ProjectManager, Auditor or WorkRequester role.")]
     public string ListAgents()
     {
         using var scope = services.CreateScope();
         var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
         _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
+        if (!Auth.HasRole(http, "ProjectManager", "Auditor", "WorkRequester"))
+        {
+            throw new InvalidOperationException("Forbidden: one of ProjectManager, Auditor or WorkRequester is required to list agent definitions.");
+        }
         var entries = scope.ServiceProvider.GetRequiredService<AgentCatalogStore>().Entries();
         return JsonSerializer.Serialize(
             entries.Select(e => new { key = e.Key, name = e.Name, description = e.Description, source = e.Source, maxTokens = e.MaxTokens, maxToolCalls = e.MaxToolCalls, maxCost = e.MaxCost, updatedAt = e.UpdatedAt }), Json);

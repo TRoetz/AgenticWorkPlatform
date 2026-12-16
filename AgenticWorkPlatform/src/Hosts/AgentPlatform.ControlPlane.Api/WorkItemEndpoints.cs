@@ -110,38 +110,78 @@ internal static class WorkItemEndpoints
             : Results.Problem(statusCode: 404, title: "NotFound");
     }
 
-    public static Task<IResult> SubmitAsync(string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-        Auth.HasRole(http, "WorkRequester")
-            ? EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.SubmitAsync(uid, version, actor, ct))
-            : Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status403Forbidden));
+    public static async Task<IResult> SubmitAsync(string id, HttpContext http, WorkItemService svc, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
 
-    public static Task<IResult> CancelAsync(string id, CancelRequest? body, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-        Auth.HasRole(http, "WorkRequester")
-            ? EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.CancelAsync(uid, version, actor, body?.Reason, ct))
-            : Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status403Forbidden));
+        if (!Auth.HasRole(http, "WorkRequester"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
 
-    public static Task<IResult> ResubmitAsync(string id, HttpContext http, WorkItemService svc, CancellationToken ct) =>
-        Auth.HasRole(http, "WorkRequester")
-            ? EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.TransitionAsync(uid, WorkItemTrigger.Resubmit, version, actor, null, ct))
-            : Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status403Forbidden));
+        return await EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.SubmitAsync(uid, version, actor, ct));
+    }
 
-    public static Task<IResult> AttachProjectAsync(string id, AttachProjectRequest body, HttpContext http, WorkItemService svc, ProjectService projects, CancellationToken ct) =>
-        Auth.HasRole(http, "ProjectManager")
-            ? EndpointHelpers.Act(id, http, svc, async (uid, version, _) =>
+    public static async Task<IResult> CancelAsync(string id, CancelRequest? body, HttpContext http, WorkItemService svc, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "WorkRequester"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        return await EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.CancelAsync(uid, version, actor, body?.Reason, ct));
+    }
+
+    public static async Task<IResult> ResubmitAsync(string id, HttpContext http, WorkItemService svc, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "WorkRequester"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        return await EndpointHelpers.Act(id, http, svc, (uid, version, actor) => svc.TransitionAsync(uid, WorkItemTrigger.Resubmit, version, actor, null, ct));
+    }
+
+    public static async Task<IResult> AttachProjectAsync(string id, AttachProjectRequest body, HttpContext http, WorkItemService svc, ProjectService projects, CancellationToken ct)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        return await EndpointHelpers.Act(id, http, svc, async (uid, version, _) =>
+        {
+            if (!Ulid.TryParse(body.ProjectId, out var projectId))
             {
-                if (!Ulid.TryParse(body.ProjectId, out var projectId))
-                {
-                    return Result.Failure<WorkItem>("InvalidInput", "ProjectId must be a ULID.");
-                }
+                return Result.Failure<WorkItem>("InvalidInput", "ProjectId must be a ULID.");
+            }
 
-                var project = await projects.GetAsync(projectId, ct).ConfigureAwait(false);
-                var item = await svc.GetAsync(uid, ct).ConfigureAwait(false);
-                if (project is null || item is null || item.TenantId != project.TenantId)
-                {
-                    return Result.Failure<WorkItem>("NotFound", "Project not found.");
-                }
+            var project = await projects.GetAsync(projectId, ct).ConfigureAwait(false);
+            var item = await svc.GetAsync(uid, ct).ConfigureAwait(false);
+            if (project is null || item is null || item.TenantId != project.TenantId)
+            {
+                return Result.Failure<WorkItem>("NotFound", "Project not found.");
+            }
 
-                return await svc.AttachProjectAsync(uid, projectId, version, ct).ConfigureAwait(false);
-            })
-            : Task.FromResult<IResult>(Results.StatusCode(StatusCodes.Status403Forbidden));
+            return await svc.AttachProjectAsync(uid, projectId, version, ct).ConfigureAwait(false);
+        });
+    }
 }

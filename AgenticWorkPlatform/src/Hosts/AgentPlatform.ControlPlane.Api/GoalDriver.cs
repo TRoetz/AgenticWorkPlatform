@@ -94,7 +94,7 @@ public sealed class GoalDriver : BackgroundService
         var updated = _goals.Update(goalId, g => g with
         {
             Status = summary.Outcome == RunOutcome.Completed ? GoalStatus.Done : GoalStatus.InProgress,
-            WorkItemIds = [item.Id.ToString()],
+            WorkItemIds = [.. g.WorkItemIds, item.Id.ToString()],
             Progress = progress,
             UpdatedAt = DateTimeOffset.UtcNow,
         });

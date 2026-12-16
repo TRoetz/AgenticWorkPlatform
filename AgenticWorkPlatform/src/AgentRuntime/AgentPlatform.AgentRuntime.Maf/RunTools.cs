@@ -8,7 +8,7 @@ namespace AgentPlatform.AgentRuntime.Maf;
 /// Per-run tool session supplied by the host. Governed tool wrappers built for a run record their gateway
 /// receipts and call counts here so the runtime can surface them as evidence and budget honestly.
 /// </summary>
-public sealed class RunToolSession(CapabilityGrant grant, string agentId)
+public sealed class RunToolSession(CapabilityGrant grant, string agentId, int maxToolCalls = int.MaxValue)
 {
     private readonly List<EvidenceRecord> _receipts = [];
     private int _calls;
@@ -18,6 +18,12 @@ public sealed class RunToolSession(CapabilityGrant grant, string agentId)
 
     /// <summary>Agent identity recorded on every governed tool call.</summary>
     public string AgentId { get; } = agentId;
+
+    /// <summary>Hard cap on tool invocations for this run, taken from the run's budget envelope.</summary>
+    public int MaxToolCalls => maxToolCalls;
+
+    /// <summary>False once the run has spent its tool-call budget; governed tool wrappers must stop invoking.</summary>
+    public bool CanMakeCall => Volatile.Read(ref _calls) < maxToolCalls;
 
     /// <summary>Number of tool invocations attempted during the run (thread-safe).</summary>
     public int ToolCalls => Volatile.Read(ref _calls);

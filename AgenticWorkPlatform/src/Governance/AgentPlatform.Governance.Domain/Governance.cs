@@ -243,68 +243,77 @@ public sealed class ApprovalRequest
 
     public long RowVersion { get; private set; }
 
+    /// <summary>Serializes mutations so concurrent resolves/consumes cannot double-spend a single-use approval.</summary>
+    private readonly object _gate = new();
+
     public static string HashPayload(string actionType, string target, string args) =>
         "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{actionType}\n{target}\n{args}"))).ToLowerInvariant();
 
     public Result<ApprovalStatus> Resolve(
         string approverId, ApprovalStatus decision, string? comment, long expectedVersion, DateTimeOffset now, string policyVersion)
     {
-        if (decision is ApprovalStatus.Pending or ApprovalStatus.Expired or ApprovalStatus.Consumed)
+        lock (_gate)
         {
-            return Result.Failure<ApprovalStatus>("InvalidInput", "Not a decision.");
-        }
+            if (decision is ApprovalStatus.Pending or ApprovalStatus.Expired or ApprovalStatus.Consumed)
+            {
+                return Result.Failure<ApprovalStatus>("InvalidInput", "Not a decision.");
+            }
 
-        if (expectedVersion != RowVersion || Status != ApprovalStatus.Pending)
-        {
-            return Result.Failure<ApprovalStatus>("ConcurrencyConflict", "Approval already resolved or modified.");
-        }
+            if (expectedVersion != RowVersion || Status != ApprovalStatus.Pending)
+            {
+                return Result.Failure<ApprovalStatus>("ConcurrencyConflict", "Approval already resolved or modified.");
+            }
 
-        if (now >= ExpiresAt)
-        {
-            Status = ApprovalStatus.Expired;
+            if (now >= ExpiresAt)
+            {
+                Status = ApprovalStatus.Expired;
+                RowVersion++;
+                return Result.Failure<ApprovalStatus>("Expired", "Approval expired.");
+            }
+
+            if (approverId == RequesterId)
+            {
+                return Result.Failure<ApprovalStatus>("SelfApproval", "Requester cannot resolve their own approval.");
+            }
+
+            if (!EligibleApprovers.Contains(approverId))
+            {
+                return Result.Failure<ApprovalStatus>("Forbidden", "Approver not eligible.");
+            }
+
+            Status = decision;
+            Decision = new ApprovalEvent(approverId, decision, comment, now, policyVersion);
             RowVersion++;
-            return Result.Failure<ApprovalStatus>("Expired", "Approval expired.");
+            return Result.Success(Status);
         }
-
-        if (approverId == RequesterId)
-        {
-            return Result.Failure<ApprovalStatus>("SelfApproval", "Requester cannot resolve their own approval.");
-        }
-
-        if (!EligibleApprovers.Contains(approverId))
-        {
-            return Result.Failure<ApprovalStatus>("Forbidden", "Approver not eligible.");
-        }
-
-        Status = decision;
-        Decision = new ApprovalEvent(approverId, decision, comment, now, policyVersion);
-        RowVersion++;
-        return Result.Success(Status);
     }
 
     /// <summary>Consumes an approval for exactly one execution of the identical payload.</summary>
     public Result<bool> Consume(string token, string actionType, string target, string normalizedArguments, DateTimeOffset now)
     {
-        if (Status != ApprovalStatus.Approved)
+        lock (_gate)
         {
-            return Result.Failure<bool>("NotApproved", "Approval is not in Approved state.");
-        }
+            if (Status != ApprovalStatus.Approved)
+            {
+                return Result.Failure<bool>("NotApproved", "Approval is not in Approved state.");
+            }
 
-        if (now >= ExpiresAt)
-        {
-            Status = ApprovalStatus.Expired;
+            if (now >= ExpiresAt)
+            {
+                Status = ApprovalStatus.Expired;
+                RowVersion++;
+                return Result.Failure<bool>("Expired", "Approval expired.");
+            }
+
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token ?? string.Empty), Encoding.UTF8.GetBytes(Token)) ||
+                HashPayload(actionType, target, normalizedArguments) != PayloadHash)
+            {
+                return Result.Failure<bool>("PayloadMismatch", "Token or payload does not match the approved request.");
+            }
+
+            Status = ApprovalStatus.Consumed;
             RowVersion++;
-            return Result.Failure<bool>("Expired", "Approval expired.");
+            return Result.Success(true);
         }
-
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token ?? string.Empty), Encoding.UTF8.GetBytes(Token)) ||
-            HashPayload(actionType, target, normalizedArguments) != PayloadHash)
-        {
-            return Result.Failure<bool>("PayloadMismatch", "Token or payload does not match the approved request.");
-        }
-
-        Status = ApprovalStatus.Consumed;
-        RowVersion++;
-        return Result.Success(true);
     }
 }

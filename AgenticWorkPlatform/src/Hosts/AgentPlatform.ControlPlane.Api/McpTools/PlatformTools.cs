@@ -170,8 +170,9 @@ public sealed class PlatformTools(IServiceProvider services, IHttpContextAccesso
     {
         using var scope = services.CreateScope();
         var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
-        return await McpResults.ExecuteAsync(http, GoalsEndpoints.ListAsync(projectId, http,
-            scope.ServiceProvider.GetRequiredService<GoalStore>()));
+        return await McpResults.ExecuteAsync(http, await GoalsEndpoints.ListAsync(projectId, http,
+            scope.ServiceProvider.GetRequiredService<GoalStore>(),
+            scope.ServiceProvider.GetRequiredService<ProjectService>()).ConfigureAwait(false));
     }
 
     private HttpContext RequireIncoming() =>

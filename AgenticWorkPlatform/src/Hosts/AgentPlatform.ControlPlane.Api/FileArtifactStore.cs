@@ -21,9 +21,27 @@ public sealed class FileArtifactStore : IArtifactStore
         var path = Path.Combine(_root, hash.Replace(':', '_'));
         if (!File.Exists(path))
         {
-            var temp = path + ".tmp";
-            await File.WriteAllBytesAsync(temp, content.ToArray(), cancellationToken).ConfigureAwait(false);
-            File.Move(temp, path, overwrite: true);
+            // Unique temp name per call: concurrent puts of identical content share the final path
+            // and would collide on a fixed temp name.
+            var temp = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileName(path) + "." + Path.GetRandomFileName() + ".tmp");
+            try
+            {
+                await File.WriteAllBytesAsync(temp, content.ToArray(), cancellationToken).ConfigureAwait(false);
+                File.Move(temp, path, overwrite: true);
+            }
+            catch
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (IOException)
+                {
+                    // Best-effort cleanup; the write/move failure is what the caller needs to see.
+                }
+
+                throw;
+            }
         }
 
         return new ArtifactRef($"file://{hash}/{name}", hash, content.Length);
