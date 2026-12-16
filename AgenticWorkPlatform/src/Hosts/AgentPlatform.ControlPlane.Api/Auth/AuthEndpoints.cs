@@ -39,6 +39,7 @@ internal static class AuthEndpoints
         SessionTokens tokens,
         EditionStore editions,
         WindshiftIdentityResolver resolver,
+        IOptions<WindshiftOptions> windshift,
         CancellationToken ct)
     {
         var edition = editions.Get();
@@ -67,6 +68,7 @@ internal static class AuthEndpoints
                 principal.Roles,
                 principal.SystemAdmin,
                 "windshift",
+                windshift.Value.Windshift.TenantId,
                 null));
         }
 
@@ -77,7 +79,8 @@ internal static class AuthEndpoints
                 detail: "Invalid username or password.");
         }
 
-        var token = tokens.Issue(user, "default", store.RolesFor(user), store.HasSystemAdmin(user));
+        var tenant = string.IsNullOrWhiteSpace(body.Tenant) ? "default" : body.Tenant.Trim();
+        var token = tokens.Issue(user, tenant, store.RolesFor(user), store.HasSystemAdmin(user));
         return Results.Ok(new LoginResponse(
             token,
             user.Username,
@@ -85,6 +88,7 @@ internal static class AuthEndpoints
             store.RolesFor(user),
             store.HasSystemAdmin(user),
             "local",
+            tenant,
             DateTimeOffset.UtcNow.Add(SessionTokens.Lifetime)));
     }
 
@@ -394,7 +398,8 @@ internal static class AuthEndpoints
 internal sealed record LoginRequest(
     [property: JsonPropertyName("username")] string? Username,
     [property: JsonPropertyName("password")] string? Password,
-    [property: JsonPropertyName("token")] string? Token);
+    [property: JsonPropertyName("token")] string? Token,
+    [property: JsonPropertyName("tenant")] string? Tenant = null);
 
 internal sealed record LoginResponse(
     [property: JsonPropertyName("token")] string Token,
@@ -403,6 +408,7 @@ internal sealed record LoginResponse(
     [property: JsonPropertyName("roles")] IReadOnlyList<string> Roles,
     [property: JsonPropertyName("systemAdmin")] bool SystemAdmin,
     [property: JsonPropertyName("source")] string Source,
+    [property: JsonPropertyName("tenant")] string Tenant,
     [property: JsonPropertyName("expiresAt")] DateTimeOffset? ExpiresAt);
 
 internal sealed record SessionResponse(

@@ -28,6 +28,14 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+export function setStoredTenant(tenant: string | null): void {
+  if (tenant) {
+    localStorage.setItem('awp.tenantId', tenant);
+  } else {
+    localStorage.removeItem('awp.tenantId');
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const tenantId = localStorage.getItem('awp.tenantId') || 'default';
   const token = localStorage.getItem('awp.token');
@@ -704,6 +712,7 @@ export interface LoginResult {
   roles: string[];
   systemAdmin: boolean;
   source: string;
+  tenant: string;
 }
 
 export interface AuthUserDto {
@@ -724,9 +733,11 @@ export async function getSession(): Promise<SessionInfo> {
   return request('/auth/session');
 }
 
-export async function signIn(body: { username?: string; password?: string; token?: string }): Promise<LoginResult> {
+export async function signIn(body: { username?: string; password?: string; token?: string; tenant?: string }): Promise<LoginResult> {
   const result = await request<LoginResult>('/auth/login', { method: 'POST', body: JSON.stringify(body) });
   setStoredToken(result.token);
+  // Keep the request tenant aligned with the session claim; TryGetTenant rejects a mismatch.
+  setStoredTenant(result.tenant || null);
   return result;
 }
 

@@ -50,12 +50,13 @@ export function LoginDialog({ session }: { session: SessionInfo }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [pat, setPat] = useState('');
+  const [tenant, setTenant] = useState('');
 
   const login = useMutation({
     mutationFn: () =>
       crew
         ? signIn({ token: pat.trim() })
-        : signIn({ username: username.trim(), password }),
+        : signIn({ username: username.trim(), password, tenant: tenant.trim() || undefined }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
     },
@@ -110,6 +111,16 @@ export function LoginDialog({ session }: { session: SessionInfo }) {
                 autoComplete="current-password"
                 onChange={e => setPassword(e.target.value)}
                 required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="login-tenant">Tenant</label>
+              <input
+                id="login-tenant"
+                value={tenant}
+                autoComplete="off"
+                placeholder="default"
+                onChange={e => setTenant(e.target.value)}
               />
             </div>
           </>
