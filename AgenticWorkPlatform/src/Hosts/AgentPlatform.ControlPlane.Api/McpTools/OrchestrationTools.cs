@@ -32,7 +32,7 @@ public sealed class OrchestrationTools(IServiceProvider services, IHttpContextAc
                 p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval)).ToList(),
             args?.MaxParallelism ?? 1, args?.MaxTokens, args?.MaxCost,
             args?.MaxToolCalls, args?.RequiredDeliverables);
-        var result = await OrchestrationEndpoints.RunAsync(workItemId, body, http,
+        var result = await OrchestrationEndpoints.RunSynchronousAsync(workItemId, body, http,
             sp.GetRequiredService<WorkItemService>(), sp, sp.GetRequiredService<OrchestrationExecutionCoordinator>(),
             sp.GetRequiredService<OrchestrationRunStore>(), sp.GetRequiredService<IConfiguration>(), CancellationToken.None);
         return await McpResults.ExecuteAsync(http, result);
@@ -45,7 +45,7 @@ public sealed class OrchestrationTools(IServiceProvider services, IHttpContextAc
         using var scope = services.CreateScope();
         var sp = scope.ServiceProvider;
         var http = WithVersion(sp, version);
-        var result = await OrchestrationEndpoints.ResumeAsync(workItemId, http,
+        var result = await OrchestrationEndpoints.ResumeSynchronousAsync(workItemId, http,
             sp.GetRequiredService<WorkItemService>(), sp, sp.GetRequiredService<OrchestrationExecutionCoordinator>(),
             sp.GetRequiredService<OrchestrationRunStore>(), sp.GetRequiredService<IConfiguration>(),
             sp.GetRequiredService<IClock>(), CancellationToken.None);

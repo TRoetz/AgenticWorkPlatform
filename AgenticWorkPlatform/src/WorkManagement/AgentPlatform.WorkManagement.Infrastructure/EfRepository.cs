@@ -268,6 +268,29 @@ public sealed class EfWorkItemRepository : IWorkItemRepository
         return [.. rows.Select(ToDomain)];
     }
 
+    public async Task<IReadOnlyList<WorkItem>> ListByProjectAsync(Ulid projectId, CancellationToken cancellationToken)
+    {
+        var key = projectId.ToString();
+        var rows = await _db.WorkItems.AsNoTracking().Where(x => x.ProjectId == key).OrderBy(x => x.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return [.. rows.Select(ToDomain)];
+    }
+
+    /// <summary>Removes the item, its audit trail and idempotency keys in one transaction; queued outbox events stay for dispatch.</summary>
+    public async Task DeleteAsync(Ulid id, CancellationToken cancellationToken)
+    {
+        var key = id.ToString();
+        _db.Audit.RemoveRange(_db.Audit.Where(x => x.WorkItemId == key));
+        _db.Idempotency.RemoveRange(_db.Idempotency.Where(x => x.WorkItemId == key));
+        var item = await _db.WorkItems.FirstOrDefaultAsync(x => x.Id == key, cancellationToken).ConfigureAwait(false);
+        if (item is not null)
+        {
+            _db.WorkItems.Remove(item);
+        }
+
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<AuditEntry>> TimelineAsync(Ulid id, CancellationToken cancellationToken)
     {
         var key = id.ToString();
@@ -347,6 +370,19 @@ public sealed class EfProjectRepository : IProjectRepository
         {
             return Result.Failure<bool>("ConcurrencyConflict", "Project changed since it was read.");
         }
+    }
+
+    public async Task<bool> DeleteAsync(Ulid id, CancellationToken cancellationToken)
+    {
+        var row = await _db.Projects.FirstOrDefaultAsync(x => x.Id == id.ToString(), cancellationToken).ConfigureAwait(false);
+        if (row is null)
+        {
+            return false;
+        }
+
+        _db.Projects.Remove(row);
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     private static ProjectRow ToRow(Project p) => new()

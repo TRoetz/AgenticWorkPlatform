@@ -92,6 +92,23 @@ public sealed class FileApprovalStore : IApprovalStore
 
     public IEnumerable<KeyValuePair<string, ApprovalRequest>> All() => _items;
 
+    /// <summary>Deletes the gate from memory and disk so a deleted work item leaves no dangling approval.</summary>
+    public void Remove(string instanceId)
+    {
+        lock (_gate)
+        {
+            _items.TryRemove(instanceId, out _);
+            try
+            {
+                File.Delete(Path.Combine(_root, FileDurableJournal.Sanitize(instanceId) + ".json"));
+            }
+            catch (IOException)
+            {
+                // Best-effort: the in-memory removal already unblocks the gate; a stale file is inert.
+            }
+        }
+    }
+
     private sealed record ApprovalRecord(
         Ulid Id, ApprovalType Type, string RequesterId, string ActionType, string TargetResource, string NormalizedArguments,
         IReadOnlyCollection<string> EligibleApprovers, DateTimeOffset ExpiresAt, string PolicyReason, string Token,

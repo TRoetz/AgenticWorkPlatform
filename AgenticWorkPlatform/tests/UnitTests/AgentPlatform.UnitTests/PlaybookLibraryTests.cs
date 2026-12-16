@@ -109,6 +109,20 @@ public class PlaybookLibraryTests : IDisposable
     }
 
     [Fact]
+    public void GetFile_with_glob_path_returns_clean_not_found_with_closest_matches()
+    {
+        var library = PlaybookLibrary.Load(_tempRoot);
+        var tools = new PlaybookTools(library);
+
+        var message = tools.GetFile("Volume 1 - Core/1.*");
+
+        message.Should().StartWith("Playbook file not found: 'Volume 1 - Core/1.*'");
+        message.Should().Contain("wildcards and globs are not supported");
+        // Salvaged terms point the agent at real exact paths instead of leaving it flailing.
+        message.Should().Contain("Volume 1 - Core/1. Standards.md");
+    }
+
+    [Fact]
     public void GetSection_extracts_numbered_section()
     {
         var library = PlaybookLibrary.Load(_tempRoot);

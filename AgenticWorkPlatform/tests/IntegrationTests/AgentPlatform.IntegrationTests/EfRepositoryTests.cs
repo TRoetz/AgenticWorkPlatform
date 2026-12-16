@@ -1,5 +1,6 @@
 using AgentPlatform.SharedKernel;
 using AgentPlatform.WorkManagement.Application;
+using AgentPlatform.Orchestration.Durable;
 using AgentPlatform.WorkManagement.Domain;
 using AgentPlatform.WorkManagement.Infrastructure;
 using FluentAssertions;
@@ -93,7 +94,7 @@ public sealed class EfRepositoryTests : IAsyncLifetime, IDisposable
         Ulid id;
         await using (var db = NewDb())
         {
-            var svc = new ProjectService(new EfProjectRepository(db), Clock);
+            var svc = new ProjectService(new EfProjectRepository(db), new EfWorkItemRepository(db), new InMemoryApprovalStore(), Clock);
             id = (await svc.CreateAsync(ProjectDraft(), CancellationToken.None)).Value!.Id;
         }
 
@@ -119,8 +120,8 @@ public sealed class EfRepositoryTests : IAsyncLifetime, IDisposable
 
         await using var db1 = NewDb();
         await using var db2 = NewDb();
-        var a = new ProjectService(new EfProjectRepository(db1), Clock);
-        var b = new ProjectService(new EfProjectRepository(db2), Clock);
+        var a = new ProjectService(new EfProjectRepository(db1), new EfWorkItemRepository(db1), new InMemoryApprovalStore(), Clock);
+        var b = new ProjectService(new EfProjectRepository(db2), new EfWorkItemRepository(db2), new InMemoryApprovalStore(), Clock);
         (await a.UpdateAsync(id, ProjectDraft("Renamed"), 0, CancellationToken.None)).IsSuccess.Should().BeTrue();
         (await b.UpdateAsync(id, ProjectDraft("Stale"), 0, CancellationToken.None)).Error!.Code.Should().Be("ConcurrencyConflict");
 

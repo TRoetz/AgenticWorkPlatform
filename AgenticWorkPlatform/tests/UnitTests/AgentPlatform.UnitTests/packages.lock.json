@@ -578,6 +578,7 @@
       "agentplatform.workmanagement.application": {
         "type": "Project",
         "dependencies": {
+          "AgentPlatform.Orchestration.Durable": "[1.0.0, )",
           "AgentPlatform.WorkManagement.Domain": "[1.0.0, )"
         }
       },

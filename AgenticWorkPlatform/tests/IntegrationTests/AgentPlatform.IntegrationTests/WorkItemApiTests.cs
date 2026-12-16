@@ -271,16 +271,22 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         run.Headers.Add("If-Match", "\"1\"");
         var response = await Client("bob").SendAsync(run);
 
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        response.Headers.ETag!.Tag.Should().Be("\"7\"");
-        var result = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        result.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var accepted = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        accepted.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        accepted.GetProperty("workItem").GetProperty("state").GetString().Should().Be("Running");
+
+        // The run executes in the background; the control plane stays readable while it works.
+        await WaitForStateAsync(client, id, "AwaitingAcceptance");
+
+        var runResponse = await client.GetAsync($"/api/v1/work-items/{id}/orchestration");
+        runResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = await runResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         result.GetProperty("run").GetProperty("outcome").GetString().Should().Be("completed");
         var deliverableUrl = result.GetProperty("deliverables")[0].GetProperty("url").GetString();
         var deliverable = await client.GetAsync(deliverableUrl);
         deliverable.StatusCode.Should().Be(HttpStatusCode.OK);
         (await deliverable.Content.ReadAsStringAsync()).Should().Be("{\"ok\":true}");
-        (await client.GetAsync($"/api/v1/work-items/{id}/orchestration")).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]
@@ -396,9 +402,9 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         };
         resume.Headers.Add("If-Match", "\"7\"");
         var resumed = await Client("bob").SendAsync(resume);
-        resumed.StatusCode.Should().Be(HttpStatusCode.OK);
-        var result = await resumed.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        result.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
+        resumed.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var finalItem = await WaitForStateAsync(Client("bob"), id, "AwaitingAcceptance");
+        finalItem.GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
     }
 
     [Fact]
@@ -427,17 +433,16 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         run.Headers.Add("If-Match", "\"1\"");
         var response = await bob.SendAsync(run);
         response.StatusCode.Should().Be(HttpStatusCode.Accepted);
-        var first = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        first.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingActionApproval");
 
-        var pending = await bob.GetAsync($"/api/v1/work-items/{id}/orchestration/approval");
-        pending.StatusCode.Should().Be(HttpStatusCode.OK);
+        // The gate is proposed by the background run; poll until it appears.
+        await WaitUntilAsync(bob, $"/api/v1/work-items/{id}/orchestration/approval", _ => true);
+        var etag = (await bob.GetAsync($"/api/v1/work-items/{id}")).Headers.ETag!.Tag;
 
         var resolve = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestration/approval/resolve")
         {
             Content = JsonContent.Create(new { decision = "Approved", approvalVersion = 0 }),
         };
-        resolve.Headers.Add("If-Match", response.Headers.ETag!.Tag);
+        resolve.Headers.Add("If-Match", etag);
         var resolved = await bob.SendAsync(resolve);
         resolved.StatusCode.Should().Be(HttpStatusCode.OK);
 
@@ -450,9 +455,11 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         };
         resume.Headers.Add("If-Match", resolved.Headers.ETag!.Tag);
         var resumed = await bob.SendAsync(resume);
-        resumed.StatusCode.Should().Be(HttpStatusCode.OK);
-        var done = await resumed.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        done.GetProperty("workItem").GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
+        resumed.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        await WaitForStateAsync(bob, id, "AwaitingAcceptance");
+        var runState = await bob.GetAsync($"/api/v1/work-items/{id}/orchestration");
+        runState.StatusCode.Should().Be(HttpStatusCode.OK);
+        var done = await runState.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         done.GetProperty("run").GetProperty("outcome").GetString().Should().Be("completed");
     }
 
@@ -486,11 +493,15 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
             var response = await bob.SendAsync(run);
             response.StatusCode.Should().Be(HttpStatusCode.Accepted);
 
+            // The gate is proposed by the background run; poll until it appears, then resolve it.
+            await WaitUntilAsync(bob, $"/api/v1/work-items/{id}/orchestration/approval", _ => true);
+            var etag = (await bob.GetAsync($"/api/v1/work-items/{id}")).Headers.ETag!.Tag;
+
             var resolve = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/work-items/{id}/orchestration/approval/resolve")
             {
                 Content = JsonContent.Create(new { decision = "Approved", approvalVersion = 0 }),
             };
-            resolve.Headers.Add("If-Match", response.Headers.ETag!.Tag);
+            resolve.Headers.Add("If-Match", etag);
             (await bob.SendAsync(resolve)).StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
@@ -589,4 +600,28 @@ public sealed class WorkItemApiTests : IClassFixture<ApiFactory>
         var after = await (await client.GetAsync($"/api/v1/work-items/{id}")).Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
         after.GetProperty("state").GetString().Should().Be("Cancelled");
     }
+
+    /// <summary>Polls a GET endpoint until its body satisfies the condition; the fake runtime finishes runs in milliseconds.</summary>
+    private static async Task<System.Text.Json.JsonElement> WaitUntilAsync(HttpClient client, string request, Func<System.Text.Json.JsonElement, bool> done)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            var response = await client.GetAsync(request);
+            if (response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+                if (done(body))
+                {
+                    return body;
+                }
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new TimeoutException($"Condition on {request} was not met in time.");
+    }
+
+    private static async Task<System.Text.Json.JsonElement> WaitForStateAsync(HttpClient client, string id, string state) =>
+        await WaitUntilAsync(client, $"/api/v1/work-items/{id}", x => x.GetProperty("state").GetString() == state);
 }

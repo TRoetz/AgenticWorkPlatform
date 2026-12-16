@@ -23,6 +23,12 @@ public interface IWorkItemRepository
 
     Task<IReadOnlyList<WorkItem>> ListAsync(string? tenantId, CancellationToken cancellationToken);
 
+    /// <summary>Work items attached to a project; used to cascade project deletes.</summary>
+    Task<IReadOnlyList<WorkItem>> ListByProjectAsync(Ulid projectId, CancellationToken cancellationToken);
+
+    /// <summary>Removes a work item with its audit trail and idempotency keys; already-queued outbox events remain for dispatch.</summary>
+    Task DeleteAsync(Ulid id, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<AuditEntry>> TimelineAsync(Ulid id, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<IDomainEvent>> PendingOutboxAsync(CancellationToken cancellationToken);
@@ -89,6 +95,24 @@ public sealed class InMemoryWorkItemRepository : IWorkItemRepository
 
     public Task<IReadOnlyList<WorkItem>> ListAsync(string? tenantId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<WorkItem>>([.. _items.Values.Where(i => tenantId is null || i.TenantId == tenantId).OrderBy(i => i.Id)]);
+
+    public Task<IReadOnlyList<WorkItem>> ListByProjectAsync(Ulid projectId, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<WorkItem>>([.. _items.Values.Where(i => i.ProjectId == projectId).OrderBy(i => i.Id)]);
+
+    public Task DeleteAsync(Ulid id, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _items.TryRemove(id, out _);
+            _audit.Remove(id);
+            foreach (var key in _idem.Where(kv => kv.Value == id).Select(kv => kv.Key).ToArray())
+            {
+                _idem.TryRemove(key, out _);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
 
     public Task<IReadOnlyList<AuditEntry>> TimelineAsync(Ulid id, CancellationToken cancellationToken)
     {

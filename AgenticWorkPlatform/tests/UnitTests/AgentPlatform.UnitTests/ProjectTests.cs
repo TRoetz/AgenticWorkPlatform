@@ -1,3 +1,4 @@
+using AgentPlatform.Orchestration.Durable;
 using AgentPlatform.SharedKernel;
 using AgentPlatform.WorkManagement.Application;
 using AgentPlatform.WorkManagement.Domain;
@@ -49,7 +50,7 @@ public class ProjectTests
     public async Task InMemory_repository_roundtrips_and_detects_version_conflicts()
     {
         var repo = new InMemoryProjectRepository();
-        var service = new ProjectService(repo, Clock);
+        var service = new ProjectService(repo, new InMemoryWorkItemRepository(), new InMemoryApprovalStore(), Clock);
 
         var created = await service.CreateAsync(Draft(), CancellationToken.None);
         var id = created.Value!.Id;
@@ -80,7 +81,7 @@ public class ProjectTests
     [Fact]
     public async Task Update_missing_project_is_not_found()
     {
-        var service = new ProjectService(new InMemoryProjectRepository(), Clock);
+        var service = new ProjectService(new InMemoryProjectRepository(), new InMemoryWorkItemRepository(), new InMemoryApprovalStore(), Clock);
         var result = await service.UpdateAsync(Ulid.New(DateTimeOffset.UtcNow), Draft(), 0, CancellationToken.None);
         result.Error!.Code.Should().Be("NotFound");
     }

@@ -232,18 +232,64 @@ public sealed class ProjectApiTests : IClassFixture<ApiFactory>
         var id = await CreateProjectAsync(c);
 
         var response = await c.PostAsJsonAsync($"/api/v1/projects/{id}/orchestrate", new { });
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
 
-        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        var workItem = body.GetProperty("workItem");
+        // The run executes in the background; poll the work item list for the created item.
+        var workItem = await WaitForProjectItemAsync(c, id);
         workItem.GetProperty("state").GetString().Should().Be("AwaitingAcceptance");
         workItem.GetProperty("version").GetInt64().Should().BeGreaterThan(0);
 
-        var run = body.GetProperty("run");
-        run.GetProperty("outcome").GetString().Should().Be("completed");
-        // The created work item is retrievable and in a post-run state.
         var itemId = workItem.GetProperty("id").GetString()!;
+        var runResponse = await c.GetAsync($"/api/v1/work-items/{itemId}/orchestration");
+        runResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var run = await runResponse.Content.ReadFromJsonAsync<JsonElement>();
+        run.GetProperty("run").GetProperty("outcome").GetString().Should().Be("completed");
+
         var itemResponse = await c.GetAsync($"/api/v1/work-items/{itemId}");
         itemResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Delete_project_cascades_work_items_and_pending_gates()
+    {
+        var c = Client("bob", "t1");
+        var id = await CreateProjectAsync(c);
+        (await c.PostAsJsonAsync($"/api/v1/projects/{id}/orchestrate", new { })).StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var itemId = (await WaitForProjectItemAsync(c, id)).GetProperty("id").GetString()!;
+
+        var delete = await c.DeleteAsync($"/api/v1/projects/{id}");
+        delete.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await delete.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("deletedWorkItems").GetInt32().Should().Be(1);
+
+        (await c.GetAsync($"/api/v1/projects/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await c.GetAsync($"/api/v1/work-items/{itemId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task Delete_project_requires_authentication()
+    {
+        var c = Client("bob", "t1");
+        var id = await CreateProjectAsync(c);
+        var anonymous = _factory.CreateClient();
+        (await anonymous.DeleteAsync($"/api/v1/projects/{id}")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    /// <summary>Waits for the background project run to attach a completed work item to the project.</summary>
+    private static async Task<JsonElement> WaitForProjectItemAsync(HttpClient client, string projectId)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            var items = await (await client.GetAsync("/api/v1/work-items")).Content.ReadFromJsonAsync<JsonElement>();
+            var match = items.EnumerateArray().FirstOrDefault(i => i.GetProperty("projectId").GetString() == projectId);
+            if (match.ValueKind == JsonValueKind.Object && match.GetProperty("state").GetString() == "AwaitingAcceptance")
+            {
+                return match;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new TimeoutException($"Project {projectId} did not produce a completed work item in time.");
     }
 }

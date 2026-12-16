@@ -131,6 +131,35 @@ public sealed class ProjectTools(IServiceProvider services, IHttpContextAccessor
         return JsonSerializer.Serialize(ProjectDto.From(project), Json);
     }
 
+    [McpServerTool(Name = "delete_project")]
+    [Description("Deletes a project and cascades its work items and pending approval gates. Requires the ProjectManager role. Refuses with OrchestrationInProgress while a run is in flight. Returns JSON {id, deletedWorkItems}.")]
+    public async Task<string> DeleteProject(string projectId)
+    {
+        using var scope = services.CreateScope();
+        var http = McpResults.NewContext(scope.ServiceProvider, RequireIncoming());
+        _ = Auth.Resolve(http) ?? throw new UnauthorizedAccessException("Unauthenticated.");
+        if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            throw new InvalidOperationException("Forbidden: the ProjectManager role is required to delete projects.");
+        }
+
+        var project = Ulid.TryParse(projectId, out var uid)
+            ? await scope.ServiceProvider.GetRequiredService<ProjectService>().GetAsync(uid, http.RequestAborted).ConfigureAwait(false)
+            : null;
+        if (project is null || !Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            throw new InvalidOperationException($"NotFound: project '{projectId}' does not exist.");
+        }
+
+        var deleted = await scope.ServiceProvider.GetRequiredService<ProjectService>().DeleteAsync(uid, http.RequestAborted).ConfigureAwait(false);
+        if (!deleted.IsSuccess)
+        {
+            throw new InvalidOperationException($"{deleted.Error!.Code}: {deleted.Error.Message}");
+        }
+
+        return JsonSerializer.Serialize(new { id = projectId, deletedWorkItems = deleted.Value }, Json);
+    }
+
     [McpServerTool(Name = "orchestrate_project")]
     [Description("One-click execution of a project's stored configuration: creates a governed work item, advances it through the state machine and runs the plan through the orchestrator. Requires the PlanApprover role. Returns JSON {workItem, run}.")]
     public async Task<string> OrchestrateProject(string projectId)

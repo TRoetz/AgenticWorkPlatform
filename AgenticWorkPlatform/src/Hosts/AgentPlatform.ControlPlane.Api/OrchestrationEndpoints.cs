@@ -42,6 +42,12 @@ public static class OrchestrationEndpoints
     private static readonly Action<ILogger, Ulid, Exception?> LogSweepRedriveFailed = LoggerMessage.Define<Ulid>(
         LogLevel.Error, new EventId(9001, "AutopilotSweepRedriveFailed"), "Autopilot sweep re-drive failed for work item {ItemId}.");
 
+    private static readonly Action<ILogger, Ulid, Exception?> LogWorkItemRunFailed = LoggerMessage.Define<Ulid>(
+        LogLevel.Error, new EventId(9002, "OrchestrationWorkItemRunFailed"), "Orchestration run failed for work item {ItemId}; resume it via the work-item orchestrate endpoint.");
+
+    private static readonly Action<ILogger, Ulid, Exception?> LogWorkItemResumeFailed = LoggerMessage.Define<Ulid>(
+        LogLevel.Error, new EventId(9003, "OrchestrationWorkItemResumeFailed"), "Resume of work item {ItemId} failed; the item stays resumable.");
+
     private static readonly JsonSerializerOptions DefinitionJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>Budget for a run or package: a null cap on any dimension means unlimited there.</summary>
@@ -80,80 +86,149 @@ public static class OrchestrationEndpoints
 
     internal static async Task<IResult> RunAsync(
         string id, OrchestrationRunRequest body, HttpContext http, WorkItemService service, IServiceProvider services,
-        OrchestrationExecutionCoordinator coordinator,
-        OrchestrationRunStore runStore,
+        OrchestrationExecutionCoordinator coordinator, OrchestrationRunStore runStore,
+        IConfiguration configuration, IServiceScopeFactory scopeFactory, CancellationToken cancellationToken)
+    {
+        var (error, prepared) = await PrepareRunAsync(id, body, http, service, services, coordinator, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        // The run executes outside the request: an orchestration can take minutes (LLM calls, gates) and
+        // control-plane reads must never queue behind it. The response carries the item as far as it has
+        // been transitioned; progress arrives through the work-item and orchestration-status endpoints.
+        var accepted = prepared!;
+        _ = Task.Run(async () =>
+        {
+            using (accepted.Lease)
+            {
+                using var runScope = scopeFactory.CreateScope();
+                var sp = runScope.ServiceProvider;
+                var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Orchestration.WorkItemRun");
+                try
+                {
+                    var summary = await BuildOrchestrator(sp, sp.GetRequiredService<IClock>(), sp.GetRequiredService<IDurableJournal>())
+                        .RunAsync(accepted.Input, CancellationToken.None).ConfigureAwait(false);
+                    await FinalizeRunAsync(sp.GetRequiredService<WorkItemService>(), sp.GetRequiredService<OrchestrationRunStore>(),
+                        accepted.ItemId, summary, null, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    LogWorkItemRunFailed(log, accepted.ItemId, ex);
+                }
+            }
+        }, CancellationToken.None);
+
+        return Results.Accepted($"/api/v1/work-items/{accepted.ItemId}/orchestration",
+            new
+            {
+                workItem = WorkItemDto.From(accepted.Item),
+                accepted = true,
+                detail = "Run started in the background; poll the work item or GET /work-items/{id}/orchestration for progress.",
+            });
+    }
+
+    /// <summary>Synchronous run used by the MCP tools: validates, runs and finalizes before returning the run summary.</summary>
+    internal static async Task<IResult> RunSynchronousAsync(
+        string id, OrchestrationRunRequest body, HttpContext http, WorkItemService service, IServiceProvider services,
+        OrchestrationExecutionCoordinator coordinator, OrchestrationRunStore runStore,
         IConfiguration configuration, CancellationToken cancellationToken)
+    {
+        var (error, prepared) = await PrepareRunAsync(id, body, http, service, services, coordinator, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        using (prepared!.Lease)
+        {
+            var orchestrator = BuildOrchestrator(services, services.GetRequiredService<IClock>(), services.GetRequiredService<IDurableJournal>());
+            var summary = await orchestrator.RunAsync(prepared.Input, cancellationToken).ConfigureAwait(false);
+            return await FinalizeRunAsync(service, runStore, prepared.ItemId, summary, http, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Validation, concurrency lease and state-machine transitions that must complete before a run starts.</summary>
+    internal sealed record PreparedRun(Ulid ItemId, WorkItem Item, OrchestrationInput Input, IDisposable Lease);
+
+    private static async Task<(IResult? Error, PreparedRun? Prepared)> PrepareRunAsync(
+        string id, OrchestrationRunRequest body, HttpContext http, WorkItemService service, IServiceProvider services,
+        OrchestrationExecutionCoordinator coordinator, CancellationToken cancellationToken)
     {
         if (Auth.Resolve(http) is not { } actor)
         {
-            return Results.Unauthorized();
+            return (Results.Unauthorized(), null);
         }
 
         if (!Auth.HasRole(http, "PlanApprover"))
         {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return (Results.StatusCode(StatusCodes.Status403Forbidden), null);
         }
 
         if (!Ulid.TryParse(id, out var itemId))
         {
-            return Results.NotFound();
+            return (Results.NotFound(), null);
         }
 
         var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
         if (item is null || !Auth.TryGetTenant(http, item.TenantId, out _))
         {
-            return Results.NotFound();
+            return (Results.NotFound(), null);
         }
 
-        using var runLease = coordinator.TryAcquire(itemId.ToString());
+        var runLease = coordinator.TryAcquire(itemId.ToString());
         if (runLease is null)
         {
-            return Results.Conflict(new { error = "OrchestrationAlreadyRunning" });
+            return (Results.Conflict(new { error = "OrchestrationAlreadyRunning" }), null);
         }
 
         var etagResult = ReadExpectedVersion(http);
         if (etagResult.Error is not null)
         {
-            return etagResult.Error;
+            runLease.Dispose();
+            return (etagResult.Error, null);
         }
 
         if (item.RowVersion != etagResult.Version)
         {
-            return Results.Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "ConcurrencyConflict");
+            runLease.Dispose();
+            return (Results.Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "ConcurrencyConflict"), null);
         }
 
         if (!TryBuildPlan(body, out var plan, out var requiredDeliverables, out var validation))
         {
-            return validation!;
+            runLease.Dispose();
+            return (validation!, null);
         }
 
         if (item.State is not (WorkItemState.Submitted or WorkItemState.Ready or WorkItemState.Running))
         {
-            return Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() });
+            runLease.Dispose();
+            return (Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() }), null);
         }
 
         if (item.State == WorkItemState.Submitted && string.Equals(actor.Id, item.RequesterId, StringComparison.Ordinal))
         {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
+            runLease.Dispose();
+            return (Results.StatusCode(StatusCodes.Status403Forbidden), null);
         }
 
         var runtime = services.GetService<IPlatformAgentRuntime>();
         if (runtime is null)
         {
-            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "OrchestrationUnavailable",
-                detail: "No IPlatformAgentRuntime has been configured for this host.");
+            runLease.Dispose();
+            return (Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "OrchestrationUnavailable",
+                detail: "No IPlatformAgentRuntime has been configured for this host."), null);
         }
 
         var journal = services.GetRequiredService<IDurableJournal>();
-        var approvals = services.GetRequiredService<IApprovalStore>();
-        var artifactStore = services.GetRequiredService<IArtifactStore>();
-        var gateway = services.GetRequiredService<AgentPlatform.ToolGateway.ToolGateway>();
-        var clock = services.GetRequiredService<IClock>();
         var definition = JsonSerializer.Serialize(new { body, requiredDeliverables });
         if (journal.TryGet(itemId.ToString(), "orchestration:definition", out var existingDefinition) &&
             !string.Equals(existingDefinition, definition, StringComparison.Ordinal))
         {
-            return Results.Conflict(new { error = "OrchestrationDefinitionMismatch", detail = "Resume with the original plan and budget." });
+            runLease.Dispose();
+            return (Results.Conflict(new { error = "OrchestrationDefinitionMismatch", detail = "Resume with the original plan and budget." }), null);
         }
 
         journal.Put(itemId.ToString(), "orchestration:definition", definition);
@@ -164,21 +239,24 @@ public static class OrchestrationEndpoints
                 new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
             if (!intake.IsSuccess)
             {
-                return Problems.From(intake.Error!);
+                runLease.Dispose();
+                return (Problems.From(intake.Error!), null);
             }
 
             var planReview = await service.TransitionAsync(itemId, WorkItemTrigger.RequirePlanApproval, intake.Value!.RowVersion,
                 new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
             if (!planReview.IsSuccess)
             {
-                return Problems.From(planReview.Error!);
+                runLease.Dispose();
+                return (Problems.From(planReview.Error!), null);
             }
 
             var approved = await service.TransitionAsync(itemId, WorkItemTrigger.ApprovePlan, planReview.Value!.RowVersion,
                 actor, "Plan submitted and approved through the orchestration endpoint.", cancellationToken).ConfigureAwait(false);
             if (!approved.IsSuccess)
             {
-                return Problems.From(approved.Error!);
+                runLease.Dispose();
+                return (Problems.From(approved.Error!), null);
             }
 
             item = approved.Value!;
@@ -190,12 +268,15 @@ public static class OrchestrationEndpoints
                 new Actor("platform-orchestrator", ActorKind.System), null, cancellationToken).ConfigureAwait(false);
             if (!started.IsSuccess)
             {
-                return Problems.From(started.Error!);
+                runLease.Dispose();
+                return (Problems.From(started.Error!), null);
             }
 
             item = started.Value!;
         }
 
+        var configuration = services.GetRequiredService<IConfiguration>();
+        var clock = services.GetRequiredService<IClock>();
         var grantedScopes = configuration.GetSection("Orchestration:GrantedToolScopes").Get<ToolScope[]>() ?? [];
         var grant = new CapabilityGrant(item.Id, grantedScopes, ToClassification(item.Classification), clock.UtcNow.AddHours(1));
         var eligibleApprovers = configuration.GetSection("Orchestration:EligibleApprovers").Get<string[]>() ?? [];
@@ -204,10 +285,7 @@ public static class OrchestrationEndpoints
             Envelope(body.MaxTokens, body.MaxCost, body.MaxToolCalls),
             eligibleApprovers, requiredDeliverables!,
             PackageBudgets: PersonaBudgetMap(catalog, body.Packages!, body.MaxTokens, body.MaxCost, body.MaxToolCalls));
-        var orchestrator = new WorkItemOrchestrator(new GuardedAgentRuntime(runtime), gateway, artifactStore, clock, journal, approvals,
-            services.GetRequiredService<IAutopilotPolicy>(), services.GetRequiredService<AgentPlatform.Evidence.Domain.IEvidenceSink>());
-        var summary = await orchestrator.RunAsync(input, cancellationToken).ConfigureAwait(false);
-        return await FinalizeRunAsync(service, runStore, itemId, summary, http, cancellationToken).ConfigureAwait(false);
+        return (null, new PreparedRun(itemId, item, input, runLease));
     }
 
     /// <summary>Shared post-run tail used by both per-item and project orchestration: persists the run summary, applies outcome transitions and shapes the response.</summary>
@@ -511,39 +589,86 @@ public static class OrchestrationEndpoints
         return Results.Ok(new { approval = ToSummary(orchestrator.GetApproval(item.Id.ToString())!), workItem = WorkItemDto.From(resumed.Value!) });
     }
 
-    /// <summary>Re-drives a suspended run by replaying the journaled orchestration definition; used after an approval decision so agents continue without a second orchestrate call.</summary>
+    /// <summary>Re-drives a suspended run in the background so the HTTP request (and its scope) is not held for the run's duration.</summary>
     internal static async Task<IResult> ResumeAsync(
+        string id, HttpContext http, WorkItemService service, IServiceProvider services,
+        OrchestrationExecutionCoordinator coordinator, OrchestrationRunStore runStore,
+        IConfiguration configuration, IClock clock, IServiceScopeFactory scopeFactory, CancellationToken cancellationToken)
+    {
+        var (error, item) = await PrepareResumeAsync(id, http, service, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var resumed = item!;
+        _ = Task.Run(async () =>
+        {
+            using var runScope = scopeFactory.CreateScope();
+            var sp = runScope.ServiceProvider;
+            var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Orchestration.WorkItemResume");
+            try
+            {
+                await ReDriveRunAsync(resumed, sp, sp.GetRequiredService<WorkItemService>(),
+                    sp.GetRequiredService<OrchestrationExecutionCoordinator>(), sp.GetRequiredService<OrchestrationRunStore>(),
+                    sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IClock>(), CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogWorkItemResumeFailed(log, resumed.Id, ex);
+            }
+        }, CancellationToken.None);
+
+        return Results.Accepted($"/api/v1/work-items/{resumed.Id}/orchestration",
+            new { workItem = WorkItemDto.From(resumed), accepted = true, detail = "Resume started in the background; poll the work item for progress." });
+    }
+
+    /// <summary>Synchronous resume used by the MCP tools: re-drives the run and returns the run summary.</summary>
+    internal static async Task<IResult> ResumeSynchronousAsync(
         string id, HttpContext http, WorkItemService service, IServiceProvider services,
         OrchestrationExecutionCoordinator coordinator, OrchestrationRunStore runStore,
         IConfiguration configuration, IClock clock, CancellationToken cancellationToken)
     {
+        var (error, item) = await PrepareResumeAsync(id, http, service, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        return await ReDriveRunAsync(item!, services, service, coordinator, runStore, configuration, clock, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<(IResult? Error, WorkItem? Item)> PrepareResumeAsync(
+        string id, HttpContext http, WorkItemService service, CancellationToken cancellationToken)
+    {
         if (Auth.Resolve(http) is not { } actor)
         {
-            return Results.Unauthorized();
+            return (Results.Unauthorized(), null);
         }
 
         if (!Auth.HasRole(http, "PlanApprover"))
         {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return (Results.StatusCode(StatusCodes.Status403Forbidden), null);
         }
 
         if (!Ulid.TryParse(id, out var itemId))
         {
-            return Results.NotFound();
+            return (Results.NotFound(), null);
         }
 
         var item = await service.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
         if (item is null || !Auth.TryGetTenant(http, item.TenantId, out _))
         {
-            return Results.NotFound();
+            return (Results.NotFound(), null);
         }
 
         if (item.State is not (WorkItemState.Submitted or WorkItemState.Ready or WorkItemState.Running or WorkItemState.AwaitingActionApproval))
         {
-            return Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() });
+            return (Results.Conflict(new { error = "InvalidWorkItemState", state = item.State.ToString() }), null);
         }
 
-        return await ReDriveRunAsync(item, services, service, coordinator, runStore, configuration, clock, cancellationToken).ConfigureAwait(false);
+        return (null, item);
     }
 
     private static WorkItemOrchestrator BuildOrchestrator(IServiceProvider services, IClock clock, IDurableJournal journal) =>

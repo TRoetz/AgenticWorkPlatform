@@ -15,6 +15,9 @@ public interface IProjectRepository
 
     /// <summary>Persists a previously updated project; fails with ConcurrencyConflict when the stored version differs.</summary>
     Task<Result<bool>> SaveAsync(Project project, long expectedRowVersion, CancellationToken cancellationToken);
+
+    /// <summary>Removes the project row; returns false when nothing was stored under the id.</summary>
+    Task<bool> DeleteAsync(Ulid id, CancellationToken cancellationToken);
 }
 
 public sealed class InMemoryProjectRepository : IProjectRepository
@@ -48,6 +51,14 @@ public sealed class InMemoryProjectRepository : IProjectRepository
 
             _projects[project.Id] = project;
             return Task.FromResult(Result.Success(true));
+        }
+    }
+
+    public Task<bool> DeleteAsync(Ulid id, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_projects.TryRemove(id, out _));
         }
     }
 

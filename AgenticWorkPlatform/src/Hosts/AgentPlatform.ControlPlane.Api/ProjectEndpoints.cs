@@ -44,6 +44,7 @@ public static class ProjectEndpoints
         api.MapGet("/projects", ListAsync);
         api.MapGet("/projects/{id}", GetAsync);
         api.MapPut("/projects/{id}", UpdateAsync);
+        api.MapDelete("/projects/{id}", DeleteAsync);
     }
 
     internal static async Task<IResult> CreateAsync(CreateProjectRequest body, HttpContext http, ProjectService service, CancellationToken cancellationToken)
@@ -160,6 +161,38 @@ public static class ProjectEndpoints
 
         http.Response.Headers.ETag = $"\"{result.Value!.RowVersion}\"";
         return Results.Ok(ProjectDto.From(result.Value!));
+    }
+
+    /// <summary>Deletes a project and cascades its work items and pending approval gates; refuses while a run is in flight.</summary>
+    internal static async Task<IResult> DeleteAsync(string id, HttpContext http, ProjectService service, CancellationToken cancellationToken)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var project = Ulid.TryParse(id, out var uid) ? await service.GetAsync(uid, cancellationToken).ConfigureAwait(false) : null;
+        if (project is null || !Auth.TryGetTenant(http, project.TenantId, out _))
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "NotFound");
+        }
+
+        var deleted = await service.DeleteAsync(uid, cancellationToken).ConfigureAwait(false);
+        if (!deleted.IsSuccess)
+        {
+            return deleted.Error!.Code switch
+            {
+                "OrchestrationInProgress" => Results.Conflict(new { error = deleted.Error.Code, detail = deleted.Error.Message }),
+                _ => Problems.From(deleted.Error),
+            };
+        }
+
+        return Results.Ok(new { id, deletedWorkItems = deleted.Value });
     }
 
     private static ProjectDraft ToDraft(CreateProjectRequest body, string tenantId) => new(

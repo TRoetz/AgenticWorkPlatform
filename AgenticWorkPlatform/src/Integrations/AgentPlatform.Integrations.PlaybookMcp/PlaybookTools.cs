@@ -22,15 +22,77 @@ public sealed class PlaybookTools(PlaybookLibrary library)
         library.Search(query, limit);
 
     [McpServerTool(Name = "playbook.get_file")]
-    [Description("Return the full markdown content of one playbook file by its package-relative path (as returned by playbook.search). Prefer playbook.get_section for large files unless you need the whole document.")]
+    [Description("Return the full markdown content of one playbook file by its package-relative path (as returned by playbook.search). Prefer playbook.get_section for large files unless you need the whole document. Paths are exact; wildcards and globs are not supported.")]
     public string GetFile(
-        [Description("Package-relative file path, e.g. 'Volume 6 - DevSecOps Standards/7. Testing Standards.md'.")] string path) =>
-        library.GetFile(path);
+        [Description("Package-relative file path, e.g. 'Volume 6 - DevSecOps Standards/7. Testing Standards.md'.")] string path)
+    {
+        try
+        {
+            return library.GetFile(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or ArgumentException or InvalidOperationException)
+        {
+            return NotFoundMessage(library, path, ex.Message);
+        }
+    }
 
     [McpServerTool(Name = "playbook.get_section")]
-    [Description("Extract one numbered section from a playbook file (for example section '7.2' of the testing standards). The section runs until the next heading of equal or higher level. Use this to cite exact standard text in claims and evidence.")]
+    [Description("Extract one numbered section from a playbook file (for example section '7.2' of the testing standards). The section runs until the next heading of equal or higher level. Use this to cite exact standard text in claims and evidence. Paths are exact; wildcards and globs are not supported.")]
     public string GetSection(
         [Description("Package-relative file path, e.g. 'Volume 6 - DevSecOps Standards/7. Testing Standards.md'.")] string path,
-        [Description("Heading number ('7.2') or a case-insensitive title substring.")] string section) =>
-        library.GetSection(path, section);
+        [Description("Heading number ('7.2') or a case-insensitive title substring.")] string section)
+    {
+        try
+        {
+            return library.GetSection(path, section);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or ArgumentException or InvalidOperationException)
+        {
+            return NotFoundMessage(library, path, $"Section '{section}' could not be resolved. {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Clean not-found guidance instead of an exception trace: exact paths only, plus the closest matches
+    /// salvaged from the terms in the bad path so the agent can retry productively instead of flailing.
+    /// </summary>
+    private static string NotFoundMessage(PlaybookLibrary library, string path, string reason)
+    {
+        var terms = path.Split('/', '\\', ' ', ',', ';')
+            .Select(token => new string(token.Where(c => c is not ('*' or '?')).ToArray()))
+            .Where(token => token.Length >= 3 && !token.All(char.IsDigit))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        IReadOnlyList<PlaybookSearchHit> hits = [];
+        if (terms.Length > 0)
+        {
+            try
+            {
+                hits = library.Search(string.Join(' ', terms), 3);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                hits = [];
+            }
+        }
+
+        var builder = new System.Text.StringBuilder();
+        builder.Append("Playbook file not found: '").Append(path).Append("'. Paths are exact package-relative markdown paths; wildcards and globs are not supported. ");
+        builder.Append(reason.Trim()).Append(' ');
+        if (hits.Count > 0)
+        {
+            builder.Append("Closest matches - call playbook.get_file with one of these exact paths:");
+            foreach (var hit in hits)
+            {
+                var section = hit.SectionNumber is null ? string.Empty : $" section {hit.SectionNumber}";
+                builder.Append(" '").Append(hit.Path).Append('\'').Append(section).Append(" \"").Append(hit.SectionTitle).Append("\";");
+            }
+        }
+        else
+        {
+            builder.Append("Run playbook.list_volumes for the volume list, or playbook.search with topic terms.");
+        }
+
+        return builder.ToString();
+    }
 }

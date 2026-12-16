@@ -26,33 +26,53 @@ public static class ProjectOrchestrationEndpoints
         LogLevel.Warning, new EventId(1, "DesignDocsMaterializationFailed"),
         "Design document materialisation failed for project run.");
 
+    private static readonly Action<ILogger, Ulid, Exception?> LogProjectRunFailed = LoggerMessage.Define<Ulid>(
+        LogLevel.Error, new EventId(2, "ProjectOrchestrationRunFailed"), "Project run failed for project {ProjectId}; re-drive the created work item from the work-item endpoints.");
+
     public static void Map(RouteGroupBuilder api) => api.MapPost("/projects/{projectId}/orchestrate", RunAsync);
 
     internal static async Task<IResult> RunAsync(
         string projectId, HttpContext http, ProjectService projects, WorkItemService service, OrchestrationRunStore runStore,
-        IServiceProvider services, CancellationToken cancellationToken)
+        IServiceProvider services, IServiceScopeFactory scopeFactory, CancellationToken cancellationToken)
     {
+        Project project;
+        OrchestrationRunRequest runRequest;
+        Actor actor;
         try
         {
-            var (item, summary) = await ExecuteProjectRunCoreAsync(
-                projectId, http, projects, service, runStore, services, cancellationToken).ConfigureAwait(false);
-            return await OrchestrationEndpoints.FinalizeRunAsync(service, runStore, item.Id, summary, http, cancellationToken)
-                .ConfigureAwait(false);
+            (project, runRequest, actor) = await ResolveProjectRunAsync(projectId, http, projects, cancellationToken).ConfigureAwait(false);
         }
         catch (ProjectRunException ex)
         {
             return Results.Problem(statusCode: ex.StatusCode, title: ex.Title, detail: ex.Message);
         }
+
+        // The run executes outside the request: LLM-driven orchestration can take minutes and control-plane
+        // reads must never queue behind it. Progress arrives through the project's work-item endpoints.
+        _ = Task.Run(async () =>
+        {
+            using var runScope = scopeFactory.CreateScope();
+            var sp = runScope.ServiceProvider;
+            var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Orchestration.ProjectRun");
+            try
+            {
+                var (item, summary) = await ExecuteRunAsync(project, runRequest, sp, actor, CancellationToken.None).ConfigureAwait(false);
+                await OrchestrationEndpoints.FinalizeRunAsync(sp.GetRequiredService<WorkItemService>(),
+                    sp.GetRequiredService<OrchestrationRunStore>(), item.Id, summary, null, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogProjectRunFailed(log, project.Id, ex);
+            }
+        }, CancellationToken.None);
+
+        return Results.Accepted($"/api/v1/projects/{projectId}",
+            new { projectId, accepted = true, detail = "Project run started in the background; poll the project's work items for progress." });
     }
 
-    /// <summary>
-    /// Full project run pipeline: resolves the caller and project, creates a governed work item from the stored
-    /// configuration, advances it to Running through the state machine, journals the run definition and executes
-    /// the orchestrator. Post-run transitions are applied by the caller via OrchestrationEndpoints.FinalizeRunAsync.
-    /// </summary>
-    internal static async Task<(WorkItem Item, RunSummary Summary)> ExecuteProjectRunCoreAsync(
-        string projectId, HttpContext http, ProjectService projects, WorkItemService service, OrchestrationRunStore runStore,
-        IServiceProvider services, CancellationToken cancellationToken)
+    /// <summary>Resolves caller and project for a project run; throws <see cref="ProjectRunException"/> with the HTTP mapping.</summary>
+    internal static async Task<(Project Project, OrchestrationRunRequest RunRequest, Actor Actor)> ResolveProjectRunAsync(
+        string projectId, HttpContext http, ProjectService projects, CancellationToken cancellationToken)
     {
         var actor = Auth.Resolve(http) ?? throw new ProjectRunException(StatusCodes.Status401Unauthorized, "Unauthorized", "Authentication is required.");
         if (!Auth.HasRole(http, "PlanApprover"))
@@ -75,6 +95,19 @@ public static class ProjectOrchestrationEndpoints
         var runRequest = new OrchestrationRunRequest(
             [.. project.Plan.Packages.Select(p => new OrchestrationPackageRequest(p.Id, p.Objective, p.AgentProfile, p.DependsOn, p.AcceptSkippedPredecessor, p.RequiresApproval))],
             project.Plan.MaxParallelism, project.MaxTokens, project.MaxCost, project.MaxToolCalls, project.Plan.RequiredDeliverables);
+        return (project, runRequest, actor);
+    }
+
+    /// <summary>
+    /// Full project run pipeline: resolves the caller and project, creates a governed work item from the stored
+    /// configuration, advances it to Running through the state machine, journals the run definition and executes
+    /// the orchestrator. Post-run transitions are applied by the caller via OrchestrationEndpoints.FinalizeRunAsync.
+    /// </summary>
+    internal static async Task<(WorkItem Item, RunSummary Summary)> ExecuteProjectRunCoreAsync(
+        string projectId, HttpContext http, ProjectService projects, WorkItemService service, OrchestrationRunStore runStore,
+        IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var (project, runRequest, actor) = await ResolveProjectRunAsync(projectId, http, projects, cancellationToken).ConfigureAwait(false);
         return await ExecuteRunAsync(project, runRequest, services, actor, cancellationToken).ConfigureAwait(false);
     }
 
