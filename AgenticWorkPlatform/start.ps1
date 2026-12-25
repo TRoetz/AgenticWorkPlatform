@@ -7,12 +7,15 @@
     which serves the portal, /api/v1, and the /mcp streamable-HTTP endpoint from a single port.
 
     Optional extras:
+      -Network   expose on every interface (0.0.0.0) at -Port (default 5080); adds a Windows firewall rule
       -Demo      also launches AgentTeamDemo (needs OPENAI_API_KEY and a reachable model endpoint)
       -Frontend  also launches the Vite dev server for UI work (proxies /api, /mcp, /stepflow to the API)
       -WindshiftEnvFile  .env holding the Windshift service PAT (default: the sibling windshift repo's .env)
 
 .EXAMPLE
     .\start.ps1                    # build + run API/portal on http://localhost:5080
+    .\start.ps1 -Network           # expose on the LAN at http://<this-machine-ip>:5080
+    .\start.ps1 -Network -Port 6000 -SkipBuild
     .\start.ps1 -SkipBuild         # reuse existing binaries
     .\start.ps1 -Demo -Frontend    # full stack incl. demo agents and hot-reload UI
 #>
@@ -21,6 +24,8 @@ param(
     [switch]$SkipBuild,
     [switch]$Demo,
     [switch]$Frontend,
+    [switch]$Network,
+    [int]$Port = 5080,
     [string]$Url = "http://localhost:5080",
     [string]$WindshiftEnvFile = ""
 )
@@ -41,6 +46,21 @@ function Stop-Children {
     }
 }
 trap { Stop-Children; break }
+
+if ($Network) {
+    $Url = "http://0.0.0.0:$Port"
+    Write-Warning "-Network exposes the control plane on every interface (port $Port). Auth:DevHeaders is enabled in Development: anyone reachable can act as ANY actor via the X-Actor-Id header. Only expose to networks you trust, or set Auth__DevHeaders=false and configure Entra/Windshift auth."
+    $ruleName = "AgenticWorkPlatform Control Plane (TCP $Port)"
+    try {
+        if (-not (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Any | Out-Null
+            Write-Host "Firewall: allowed inbound TCP $Port ($ruleName)" -ForegroundColor DarkGray
+        }
+    }
+    catch {
+        Write-Warning "Could not manage the firewall (needs Administrator). If inbound connections fail, add the rule manually:`n  New-NetFirewallRule -DisplayName '$ruleName' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow"
+    }
+}
 
 if (-not $SkipBuild) {
     Write-Host "== Building portal bundle ==" -ForegroundColor Cyan
@@ -116,6 +136,10 @@ Write-Host "== Starting Control Plane API at $Url ==" -ForegroundColor Cyan
 $port = [int]([regex]::Match($Url, ':(\d+)').Captures[0].Groups[1].Value)
 $holder = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($holder) { throw "Port $port is already in use by PID $($holder.OwningProcess); stop it first." }
+# Probe the IPv4 loopback explicitly. `localhost` resolves to ::1 first, and when the IPv6
+# attempt is black-holed (no v6 listener, dropped SYN instead of refuse) it burns the whole
+# request timeout, so the deadline expires against a perfectly healthy IPv4 listener.
+$probeUrl = if ($Url -match '^http://(localhost|0\.0\.0\.0)(:\d+)?') { "http://127.0.0.1:$port/" } else { $Url }
 $apiExe = Join-Path $PSScriptRoot "src/Hosts/AgentPlatform.ControlPlane.Api/bin/Release/net10.0/AgentPlatform.ControlPlane.Api.exe"
 if (-not (Test-Path $apiExe)) { throw "Built app not found: $apiExe. Run once without -SkipBuild." }
 $apiLog = Join-Path $logDir "api.log"
@@ -130,7 +154,7 @@ $ready = $false
 while ((Get-Date) -lt $deadline) {
     if ($api.HasExited) { throw "API process exited early; see $apiLog" }
     try {
-        Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2 | Out-Null
+        Invoke-WebRequest -Uri $probeUrl -UseBasicParsing -TimeoutSec 5 | Out-Null
         $ready = $true
         break
     }
@@ -138,10 +162,30 @@ while ((Get-Date) -lt $deadline) {
 }
 if (-not $ready) { throw "API did not become ready at $Url within 90s; see $apiLog" }
 
+# Network mode: show the address other machines can actually use, not the 0.0.0.0 bind.
+$displayUrl = $Url
+if ($Network) {
+    $lanIp = $null
+    try {
+        $route = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+        if ($route) {
+            $lanIp = (Get-NetIPAddress -InterfaceIndex $route.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.IPAddress -notlike "169.254*" } | Select-Object -First 1).IPAddress
+        }
+        if (-not $lanIp) {
+            $lanIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.IPAddress -ne "127.0.0.1" -and $_.IPAddress -notlike "169.254*" } |
+                Select-Object -First 1).IPAddress
+        }
+    } catch { }
+    if ($lanIp) { $displayUrl = "http://${lanIp}:$Port" }
+}
+
 Write-Host ""
-Write-Host "Portal:      $Url/" -ForegroundColor Green
-Write-Host "OpenAPI:     $Url/openapi/v1.json" -ForegroundColor Green
-Write-Host "MCP:         $Url/mcp (streamable HTTP)" -ForegroundColor Green
+Write-Host "Portal:      $displayUrl/" -ForegroundColor Green
+Write-Host "OpenAPI:     $displayUrl/openapi/v1.json" -ForegroundColor Green
+Write-Host "MCP:         $displayUrl/mcp (streamable HTTP)" -ForegroundColor Green
+if ($Network) { Write-Host "Listening on:  0.0.0.0:$Port (all interfaces)" -ForegroundColor DarkGray }
 if ($Frontend) { Write-Host "UI dev:      http://localhost:5173 (Vite, hot reload)" -ForegroundColor Green }
 Write-Host "Logs:        $logDir" -ForegroundColor DarkGray
 Write-Host "Press Ctrl+C to stop everything." -ForegroundColor DarkGray
