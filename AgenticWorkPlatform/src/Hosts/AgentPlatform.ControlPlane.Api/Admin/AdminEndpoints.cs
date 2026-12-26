@@ -7,7 +7,8 @@ using Microsoft.AspNetCore.Routing;
 /// Administration surface: the platform-wide default AI connection shared by all agents, plus
 /// per-agent effective connection inspection. Per-agent overrides are edited through the agent
 /// catalog endpoints (PUT /agents/definitions/{key}); this group manages the default they fall
-/// back to. API keys are never stored or returned — only the environment variable that holds them.
+/// back to. The default connection may carry an inline API key (stored under App_Data, never
+/// returned); per-agent keys resolve from environment variables or the models file (Ai:ModelsFile).
 /// </summary>
 internal static class AdminEndpoints
 {
@@ -15,6 +16,7 @@ internal static class AdminEndpoints
     {
         api.MapGet("/admin/ai-connection", GetAsync);
         api.MapPut("/admin/ai-connection", PutAsync);
+        api.MapGet("/admin/ai-models", GetModelsAsync);
         api.MapGet("/admin/agents/{key}/ai-connection", GetForAgentAsync);
         api.MapGet("/admin/edition", GetEditionAsync);
         api.MapPut("/admin/edition", PutEditionAsync);
@@ -63,14 +65,23 @@ internal static class AdminEndpoints
             return Results.Unauthorized();
         }
 
+        // The response carries the stored key so the Administration page can offer a masked reveal;
+        // gate it to the role that may change it.
+        if (!Auth.HasRole(http, "ProjectManager"))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
         var settings = store.Get();
         return Results.Ok(new
         {
             endpoint = settings.Endpoint,
             model = settings.Model,
             apiKeyEnvironmentVariable = settings.ApiKeyEnvironmentVariable,
+            apiKey = settings.ApiKey,
+            modelsFile = settings.ModelsFile,
             timeoutSeconds = settings.TimeoutSeconds,
-            keyConfigured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable)),
+            keyConfigured = !string.IsNullOrWhiteSpace(settings.ApiKey) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable)),
         });
     }
 
@@ -98,8 +109,10 @@ internal static class AdminEndpoints
             endpoint = settings.Endpoint,
             model = settings.Model,
             apiKeyEnvironmentVariable = settings.ApiKeyEnvironmentVariable,
+            apiKey = settings.ApiKey,
+            modelsFile = settings.ModelsFile,
             timeoutSeconds = settings.TimeoutSeconds,
-            keyConfigured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable)),
+            keyConfigured = !string.IsNullOrWhiteSpace(settings.ApiKey) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable)),
         });
     }
 
@@ -123,6 +136,29 @@ internal static class AdminEndpoints
             endpointOverridden = connection.EndpointOverridden,
             modelOverridden = connection.ModelOverridden,
             keyVariableOverridden = connection.KeyVariableOverridden,
+        });
+    }
+
+    internal static IResult GetModelsAsync(HttpContext http, AiModelsFileStore models)
+    {
+        if (Auth.Resolve(http) is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        return Results.Ok(new
+        {
+            modelsFile = models.Path,
+            loaded = models.LoadError is null && models.Providers.Count > 0,
+            error = models.LoadError,
+            providers = models.Providers.Select(p => new
+            {
+                name = p.Name,
+                baseUrl = p.BaseUrl,
+                auth = p.Auth,
+                keyConfigured = p.HasKey,
+                models = p.Models.Select(m => new { id = m.Id, name = m.Name, contextWindow = m.ContextWindow, maxTokens = m.MaxTokens }),
+            }),
         });
     }
 }
