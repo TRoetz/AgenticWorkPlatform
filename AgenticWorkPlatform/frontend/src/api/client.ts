@@ -340,6 +340,8 @@ export interface AiConnectionSettings {
   endpoint: string | null;
   model: string | null;
   apiKeyEnvironmentVariable: string;
+  apiKey: string | null;
+  modelsFile: string | null;
   timeoutSeconds: number;
   keyConfigured: boolean;
 }
@@ -352,6 +354,8 @@ export async function updateAiConnection(body: {
   endpoint?: string | null;
   model?: string | null;
   apiKeyEnvironmentVariable?: string | null;
+  apiKey?: string | null;
+  modelsFile?: string | null;
   timeoutSeconds?: number | null;
 }): Promise<AiConnectionSettings> {
   return request('/admin/ai-connection', { method: 'PUT', body: JSON.stringify(body) });

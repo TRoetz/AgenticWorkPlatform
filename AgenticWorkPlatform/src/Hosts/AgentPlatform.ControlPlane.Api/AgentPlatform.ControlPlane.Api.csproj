@@ -9,6 +9,7 @@
     <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter" />
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="YamlDotNet" />
     <!-- Direct pin: overrides vulnerable transitive Microsoft.Bcl.Cryptography 10.0.2 (CVE-2026-128145). -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <ProjectReference Include="..\..\WorkManagement\AgentPlatform.WorkManagement.Application\AgentPlatform.WorkManagement.Application.csproj" />

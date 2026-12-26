@@ -182,11 +182,20 @@ builder.Services.AddSingleton<AgentPlatform.ControlPlane.Api.DesignDocs.DesignDo
 // (non-fake) runtime are configured — Development and tests always get deterministic proposals.
 builder.Services.AddSingleton(new PlanningSessionStore(Path.Combine(platformDataDir, "planning")));
 // Platform-wide default AI connection (Administration page); per-agent overrides live in the catalog.
-builder.Services.AddSingleton(new AiConnectionStore(platformDataDir, new AiConnectionSettings(
+// The models file (stored setting, else Ai:ModelsFile, else %USERPROFILE%\.omp\agent\models.yml) lets
+// agents name a registry model and inherit that provider's endpoint and key.
+var aiModelsFile = new AiModelsFileStore(builder.Configuration);
+builder.Services.AddSingleton(aiModelsFile);
+var aiConnectionStore = new AiConnectionStore(platformDataDir, new AiConnectionSettings(
     builder.Configuration["Ai:Endpoint"],
     builder.Configuration["Ai:Model"],
     builder.Configuration["Ai:ApiKeyEnvironmentVariable"] ?? "OPENAI_API_KEY",
-    builder.Configuration.GetValue("Ai:TimeoutSeconds", 600))));
+    builder.Configuration["Ai:ApiKey"],
+    builder.Configuration["Ai:ModelsFile"],
+    builder.Configuration.GetValue("Ai:TimeoutSeconds", 600)), aiModelsFile);
+builder.Services.AddSingleton(aiConnectionStore);
+// A path saved through Administration wins over appsettings from the first request.
+aiModelsFile.Reload(aiConnectionStore.Get().ModelsFile);
 builder.Services.AddSingleton<IDiscoveryRuntime>(sp => CreateDiscoveryRuntime(builder.Configuration, wantFakeRuntime, aiEndpoint, sp));
 builder.Services.AddSingleton<EditionPlanningProjectSource>();
 builder.Services.AddSingleton<PlanningSessionService>();
@@ -275,6 +284,15 @@ var app = builder.Build();
 if (identityStore.SeedAdminPassword is { } seedAdminPassword)
 {
     StartupLog.LogSeededAdminPassword(app.Logger, seedAdminPassword);
+}
+
+if (aiModelsFile.Providers.Count > 0)
+{
+    StartupLog.LogModelsFileLoaded(app.Logger, aiModelsFile.Providers.Count, aiModelsFile.Path);
+}
+else if (aiModelsFile.LoadError is not null)
+{
+    StartupLog.LogModelsFileUnusable(app.Logger, aiModelsFile.Path, aiModelsFile.LoadError);
 }
 
 // Generate (or load) the WiP signing key at startup regardless of the WAG flag so provisioning
@@ -390,15 +408,16 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, Agen
 
     var timeoutSeconds = connections.Get().TimeoutSeconds;
     var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, IChatClient>();
-    IChatClient ClientFor(string endpoint, string model, string keyVariable)
+    IChatClient ClientFor(string endpoint, string model, string? apiKey, string keyVariable)
     {
-        var apiKey = Environment.GetEnvironmentVariable(keyVariable);
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            throw new InvalidOperationException($"Set the '{keyVariable}' environment variable to use the live AI endpoint.");
+            throw new InvalidOperationException(
+                $"No API key for the live AI endpoint: set the platform default connection's apiKey (Administration > AI connection), set the '{keyVariable}' environment variable, or use a model whose models-file provider carries a key.");
         }
 
-        return clients.GetOrAdd($"{endpoint}|{model}|{keyVariable}", _ =>
+        // The key is part of the cache identity so an updated key (PUT ai-connection) takes effect without a restart.
+        return clients.GetOrAdd($"{endpoint}|{model}|{apiKey}", _ =>
         {
             var options = new OpenAI.OpenAIClientOptions
             {
@@ -410,7 +429,8 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, Agen
         });
     }
 
-    // Per-agent connection resolution: catalog override fields win over the platform default.
+    // Per-agent connection resolution: catalog override fields win over the platform default; a model
+    // matched in the models file pins its provider endpoint and fills key gaps.
     IChatClient? ResolveChat(AgentDefinitionRef definition)
     {
         var effective = connections.ResolveFor(catalog.Get(definition.Name));
@@ -419,7 +439,7 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, Agen
             return null;
         }
 
-        return ClientFor(effective.Endpoint, effective.Model, effective.ApiKeyEnvironmentVariable);
+        return ClientFor(effective.Endpoint, effective.Model, effective.ApiKey, effective.ApiKeyEnvironmentVariable);
     }
 
     string? ResolveModel(AgentDefinitionRef definition)
@@ -428,25 +448,25 @@ static IPlatformAgentRuntime CreateMafRuntime(IConfiguration configuration, Agen
         return string.IsNullOrWhiteSpace(effective.Model) ? null : effective.Model;
     }
 
-    var fallback = connections.Get();
-    var fallbackEndpoint = fallback.Endpoint ?? configuration["Ai:Endpoint"];
-    var fallbackModel = fallback.Model ?? ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
+    var fallbackEffective = connections.ResolveFor(null);
+    var fallbackEndpoint = fallbackEffective.Endpoint ?? configuration["Ai:Endpoint"];
+    var fallbackModel = fallbackEffective.Model ?? ai["Model"] ?? throw new InvalidOperationException("Ai:Model must be configured when Ai:Endpoint is set.");
     IChatClient fallbackChat;
     if (string.IsNullOrWhiteSpace(fallbackEndpoint))
     {
-        fallbackChat = new MissingKeyChatClient(fallback.ApiKeyEnvironmentVariable);
+        fallbackChat = new MissingKeyChatClient(fallbackEffective.ApiKeyEnvironmentVariable);
     }
     else
     {
         try
         {
-            fallbackChat = ClientFor(fallbackEndpoint, fallbackModel, fallback.ApiKeyEnvironmentVariable);
+            fallbackChat = ClientFor(fallbackEndpoint, fallbackModel, fallbackEffective.ApiKey, fallbackEffective.ApiKeyEnvironmentVariable);
         }
         catch (InvalidOperationException)
         {
             // Missing key for the platform default: agents with their own complete connection still run;
             // the rest fail per-run with the same clear error.
-            fallbackChat = new MissingKeyChatClient(fallback.ApiKeyEnvironmentVariable);
+            fallbackChat = new MissingKeyChatClient(fallbackEffective.ApiKeyEnvironmentVariable);
         }
     }
 
@@ -494,7 +514,7 @@ static IDiscoveryRuntime CreateDiscoveryRuntime(IConfiguration configuration, bo
         // Local inference servers under load can exceed the 100s client default; make the request timeout explicit.
         NetworkTimeout = TimeSpan.FromSeconds(connections.Get().TimeoutSeconds),
     };
-    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(Environment.GetEnvironmentVariable(effective.ApiKeyEnvironmentVariable)!), options).AsIChatClient();
+    var chat = new OpenAI.Chat.ChatClient(model, new System.ClientModel.ApiKeyCredential(effective.ApiKey!), options).AsIChatClient();
 
     // Catalog (crew-synced / API-managed) wins over the static config value; config
     // remains the fallback for catalogs that were never seeded.
@@ -534,7 +554,7 @@ public partial class Program
 sealed class MissingKeyChatClient(string keyVariable) : IChatClient
 {
     private InvalidOperationException Misconfigured() =>
-        new($"Set the '{keyVariable}' environment variable to use the live AI endpoint.");
+        new($"Set an API key to use the live AI endpoint: the platform default connection's apiKey (Administration > AI connection), the '{keyVariable}' environment variable, or a model from the models file (Ai:ModelsFile).");
 
     public Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>

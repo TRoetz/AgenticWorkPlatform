@@ -468,4 +468,20 @@ internal static class StartupLog
 
     public static void LogSeededAdminPassword(Microsoft.Extensions.Logging.ILogger logger, string password) =>
         LogSeededAdmin(logger, password, null);
+
+    private static readonly Action<Microsoft.Extensions.Logging.ILogger, int, string?, Exception?> ModelsFileLoaded =
+        Microsoft.Extensions.Logging.LoggerMessage.Define<int, string?>(
+            Microsoft.Extensions.Logging.LogLevel.Information, new Microsoft.Extensions.Logging.EventId(101, "ModelsFileLoaded"),
+            "Loaded {ProviderCount} AI model provider(s) from {Path}; agents may name these models directly.");
+
+    private static readonly Action<Microsoft.Extensions.Logging.ILogger, string?, string?, Exception?> ModelsFileUnusable =
+        Microsoft.Extensions.Logging.LoggerMessage.Define<string?, string?>(
+            Microsoft.Extensions.Logging.LogLevel.Warning, new Microsoft.Extensions.Logging.EventId(102, "ModelsFileUnusable"),
+            "AI models file {Path} unusable: {Error}");
+
+    public static void LogModelsFileLoaded(Microsoft.Extensions.Logging.ILogger logger, int providerCount, string? path) =>
+        ModelsFileLoaded(logger, providerCount, path, null);
+
+    public static void LogModelsFileUnusable(Microsoft.Extensions.Logging.ILogger logger, string? path, string? error) =>
+        ModelsFileUnusable(logger, path, error, null);
 }

@@ -37,5 +37,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
     <PackageVersion Include="Microsoft.DurableTask.Client.AzureManaged" Version="1.28.0" />
     <PackageVersion Include="Microsoft.DurableTask.Worker.AzureManaged" Version="1.28.0" />
+    <!-- omp-format model registry (Ai:ModelsFile) consumed by the AI connection resolver. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 </Project>

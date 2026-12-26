@@ -21,9 +21,21 @@ import { ErrorNote, Loading, Panel } from '../ui';
 /**
  * Administration: the platform-wide default AI connection that every agent falls back to.
  * Individual agents override endpoint / model / key variable from their own Edit dialog on the
- * Agents page. API keys are never stored or shown here — only the environment variable that
- * holds them on the server.
+ * Agents page. The stored API key is masked here and revealed on demand (manager-gated); the
+ * models file points agents at an omp-style provider registry they can name models from.
  */
+const EyeIcon = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+const EyeOffIcon = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+    <line x1="1" y1="1" x2="23" y2="23" />
+  </svg>
+);
 export default function AdministrationPage() {
   const settings = useQuery({ queryKey: ['ai-connection'], queryFn: getAiConnection });
   const edition = useQuery({ queryKey: ['edition'], queryFn: getEdition });
@@ -39,12 +51,17 @@ export default function AdministrationPage() {
   const [model, setModel] = useState<string | null>(null);
   const [keyVariable, setKeyVariable] = useState<string | null>(null);
   const [timeout, setTimeoutSeconds] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState<string | null>(null);
+  const [modelsFile, setModelsFile] = useState<string | null>(null);
+  const [showKey, setShowKey] = useState(false);
 
   const current = settings.data;
   const values = {
     endpoint: endpoint ?? current?.endpoint ?? '',
     model: model ?? current?.model ?? '',
     keyVariable: keyVariable ?? current?.apiKeyEnvironmentVariable ?? '',
+    apiKey: apiKey ?? current?.apiKey ?? '',
+    modelsFile: modelsFile ?? current?.modelsFile ?? '',
     timeout: timeout ?? current?.timeoutSeconds?.toString() ?? '',
   };
 
@@ -53,12 +70,17 @@ export default function AdministrationPage() {
       endpoint: values.endpoint.trim() || null,
       model: values.model.trim() || null,
       apiKeyEnvironmentVariable: values.keyVariable.trim() || null,
+      apiKey: values.apiKey.trim() || null,
+      modelsFile: values.modelsFile.trim() || null,
       timeoutSeconds: values.timeout.trim() === '' ? null : Number(values.timeout),
     }),
     onSuccess: () => {
       setEndpoint(null);
       setModel(null);
       setKeyVariable(null);
+      setApiKey(null);
+      setModelsFile(null);
+      setShowKey(false);
       setTimeoutSeconds(null);
       queryClient.invalidateQueries({ queryKey: ['ai-connection'] });
     },
@@ -116,7 +138,8 @@ export default function AdministrationPage() {
           <p className="muted">
             Switch the deployment edition and the platform-wide default AI connection that every agent falls
             back to. Each agent can override the AI connection from its Edit dialog on the Agents page.
-            Keys are read from the environment variable named here on the server — they are never stored or shown in the portal.
+            The API key may be stored here (masked, revealed on demand) or read from the environment variable
+            named below; the models file lets agents name models from an omp-style registry as provider/model.
           </p>
         </div>
       </div>
@@ -216,8 +239,8 @@ export default function AdministrationPage() {
               </span>
               <span className="muted">
                 {current?.keyConfigured
-                  ? `The server environment provides ${current.apiKeyEnvironmentVariable}.`
-                  : `Set ${current?.apiKeyEnvironmentVariable} in the server environment to enable live AI runs.`}
+                  ? 'A stored key or the named environment variable is available to the server.'
+                  : `Store a key below or set ${current?.apiKeyEnvironmentVariable} in the server environment to enable live AI runs.`}
               </span>
             </div>
             <div className="field">
@@ -230,9 +253,24 @@ export default function AdministrationPage() {
               <input id="ai-model" value={values.model} placeholder="model id as served by the endpoint"
                 onChange={e => setModel(e.target.value)} />
             </div>
+            <div className="field">
+              <label htmlFor="ai-key">API key <span className="muted">(stored on the server; masked here)</span></label>
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <input id="ai-key" type={showKey ? 'text' : 'password'} value={values.apiKey}
+                  placeholder="paste the key — leave blank to keep the stored one" autoComplete="off"
+                  style={{ flex: 1 }}
+                  onChange={e => setApiKey(e.target.value)} />
+                <button type="button" className="btn" style={{ lineHeight: 0 }}
+                  onClick={() => setShowKey(v => !v)}
+                  aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                  title={showKey ? 'Hide API key' : 'Show API key'}>
+                  {showKey ? EyeOffIcon : EyeIcon}
+                </button>
+              </div>
+            </div>
             <div className="repeat-row">
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="ai-key-var">API key environment variable</label>
+                <label htmlFor="ai-key-var">API key environment variable (fallback)</label>
                 <input id="ai-key-var" value={values.keyVariable} placeholder="OPENAI_API_KEY"
                   onChange={e => setKeyVariable(e.target.value)} />
               </div>
@@ -241,6 +279,16 @@ export default function AdministrationPage() {
                 <input id="ai-timeout" inputMode="numeric" value={values.timeout}
                   onChange={e => setTimeoutSeconds(e.target.value)} />
               </div>
+            </div>
+            <div className="field">
+              <label htmlFor="ai-models-file">Models file (YAML registry of providers and models)</label>
+              <input id="ai-models-file" value={values.modelsFile}
+                placeholder={".omp\\agent\\models.yml"}
+                onChange={e => setModelsFile(e.target.value)} />
+              <span className="muted">
+                Blank keeps the current value; when unset the default omp registry is auto-detected.
+                Agents may then name models as provider/model to inherit that provider's endpoint and key.
+              </span>
             </div>
             <div className="form-actions">
               <button className="btn btn-primary" onClick={() => save.mutate()} disabled={save.isPending}>
